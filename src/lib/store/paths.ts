@@ -18,6 +18,7 @@ export const retractionsPath = (campaignId: string) => path.join(stateDir(campai
 export const fearPath = (campaignId: string) => path.join(stateDir(campaignId), "fear.yaml");
 export const rollsPath = (campaignId: string) => path.join(stateDir(campaignId), "rolls.jsonl");
 export const extractionLogPath = (campaignId: string) => path.join(stateDir(campaignId), "extraction-log.jsonl");
+export const auditFlagsPath = (campaignId: string) => path.join(stateDir(campaignId), "audit-flags.yaml");
 
 export const hiddenDir = (campaignId: string) => path.join(stateDir(campaignId), "hidden");
 export const hiddenPath = (campaignId: string, entityId: string) =>

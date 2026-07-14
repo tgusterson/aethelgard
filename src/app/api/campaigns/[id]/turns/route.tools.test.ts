@@ -190,3 +190,98 @@ describe.each([["openai" as const], ["gemini" as const]])("POST /api/campaigns/[
     });
   });
 });
+
+/**
+ * Regression test for a real failure hit live: round 1 (the tool call) succeeds, but round 2
+ * (asking the model to narrate the roll's outcome) fails upstream — e.g. a rate limit. Before
+ * the fix, this left the player staring at nothing: no GM turn persisted, no error shown,
+ * despite a real dice roll having already happened.
+ */
+function startRoundTwoFailingMockServer(): Promise<{ server: Server; baseUrl: string }> {
+  return new Promise((resolve) => {
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const parsedBody = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as {
+          messages?: { role: string }[];
+        };
+        const hasToolResult = (parsedBody.messages ?? []).some((m) => m.role === "tool");
+
+        if (!hasToolResult) {
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          const send = (delta: Record<string, unknown>, finishReason: string | null = null) => {
+            const chunk = {
+              id: "mock",
+              object: "chat.completion.chunk",
+              created: 0,
+              model: "mock-model",
+              choices: [{ index: 0, delta, finish_reason: finishReason }],
+            };
+            res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+          };
+          send({
+            tool_calls: [
+              {
+                id: "call_1",
+                type: "function",
+                function: { name: "roll_duality", arguments: '{"action":"force the door","difficulty":10,"lane":"adjacent"}' },
+              },
+            ],
+          });
+          send({}, "stop");
+          res.write("data: [DONE]\n\n");
+          res.end();
+        } else {
+          // Simulate a rate limit / upstream failure on the follow-up request.
+          res.writeHead(429, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: { message: "rate limited" } }));
+        }
+      });
+    });
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      resolve({ server, baseUrl: `http://127.0.0.1:${port}/v1/` });
+    });
+  });
+}
+
+describe("POST /api/campaigns/[id]/turns — tool call succeeds, follow-up narration fails", () => {
+  it("still persists the player turn and a GM turn with a visible failure notice, not silence", async () => {
+    const mock = await startRoundTwoFailingMockServer();
+    mockServer = mock.server;
+    await mkdir(configRoot, { recursive: true });
+    await writeFile(
+      path.join(configRoot, "ai.json"),
+      JSON.stringify({
+        generation: { baseUrl: mock.baseUrl, apiKey: "test-key", model: "mock-model" },
+        cacheEnabled: false,
+      })
+    );
+
+    const request = new Request("http://localhost/api/campaigns/the-hollow-wick/turns", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "I try to force the door." }),
+    });
+
+    const res = await POST(request, ctxFor("the-hollow-wick"));
+    expect(res.status).toBe(200);
+
+    const streamed = await readAll(res);
+    expect(streamed.length).toBeGreaterThan(0); // the player sees *something*, not a blank stream
+    expect(streamed).toMatch(/faltered|try.*again/i);
+
+    // The roll still happened and is still on the record, even though narration failed.
+    const rolls = await store.listRolls("the-hollow-wick");
+    expect(rolls).toHaveLength(1);
+
+    // And the scene isn't left with an orphaned player turn and no reply.
+    const scene = await store.readScene("the-hollow-wick", "scene-0000");
+    expect(scene?.turns).toHaveLength(2);
+    expect(scene?.turns[0].role).toBe("player");
+    expect(scene?.turns[1].role).toBe("gm");
+    expect(scene?.turns[1].text.length).toBeGreaterThan(0);
+  });
+});

@@ -1,8 +1,9 @@
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
 import { createClient } from "@/lib/ai/client";
 import { ROLL_DUALITY_TOOL_NAME, executeRollDuality, rollDualityTool } from "@/lib/ai/tools";
-import { buildContextPayload, getOrCreateActiveScene, runExtraction } from "@/lib/engine";
-import { appendTurn, readCampaign, readOrSeedAiConfig } from "@/lib/store";
+import { buildContextPayload, checkPronounConsistency, getOrCreateActiveScene, runExtraction } from "@/lib/engine";
+import { generateId, nowIso } from "@/lib/schema";
+import { addAuditFlag, appendTurn, listEntities, readCampaign, readOrSeedAiConfig } from "@/lib/store";
 
 /** A roll (or two) is scaffolding for one exchange, not a rule every turn must follow — bounding
  *  this keeps a hallucinating tool-call loop from running away, it's not expected to be hit. */
@@ -148,10 +149,43 @@ export async function POST(request: Request, ctx: RouteContext<"/api/campaigns/[
           }
         } catch (err) {
           console.error("Streaming generation failed mid-stream:", err);
+          // The HTTP status is already committed at this point, so this is the only way left
+          // to tell the player anything went wrong — silently closing the stream would leave
+          // them staring at nothing, with no GM turn persisted and no error surfaced anywhere.
+          const notice = "\n\n*The connection to the GM faltered here — try your last action again.*";
+          controller.enqueue(encoder.encode(notice));
+          full += notice;
         } finally {
           if (full.trim()) {
             try {
-              await appendTurn(campaignId, scene.meta.id, { role: "gm", text: full.trim() });
+              const gmText = full.trim();
+              await appendTurn(campaignId, scene.meta.id, { role: "gm", text: gmText });
+
+              // Deterministic, no LLM call — cheap enough to run synchronously. Only ever
+              // flags for review; never writes to the retraction ledger itself (see
+              // audit-flag-store.ts for why a heuristic like this shouldn't get to correct
+              // canon unsupervised).
+              try {
+                const entities = await listEntities(campaignId);
+                const mismatches = checkPronounConsistency(gmText, entities);
+                for (const mm of mismatches) {
+                  await addAuditFlag(campaignId, {
+                    id: generateId("flag"),
+                    at: nowIso(),
+                    sceneId: scene.meta.id,
+                    kind: "pronoun-mismatch",
+                    entityId: mm.entityId,
+                    entityName: mm.entityName,
+                    expected: mm.expected,
+                    foundWord: mm.foundWord,
+                    snippet: mm.snippet,
+                    status: "open",
+                  });
+                }
+              } catch (err) {
+                console.error("Pronoun consistency check failed:", err);
+              }
+
               // Fire-and-forget: never awaited, never blocks the response or the player's next
               // action. Runs on the Node event loop after this request has already finished —
               // fine for a self-hosted long-running process, not a serverless function.

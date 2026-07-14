@@ -168,3 +168,64 @@ describe("POST /api/campaigns/[id]/turns", () => {
     );
   });
 });
+
+describe("POST /api/campaigns/[id]/turns — pronoun consistency check", () => {
+  it("flags a mismatch for review without touching the retraction ledger automatically", async () => {
+    await store.writeEntity(
+      "the-hollow-wick",
+      {
+        id: "faelen",
+        type: "character",
+        name: "Faelen",
+        summary: "A structural mage.",
+        tags: [],
+        locked: ["pronouns"],
+        fields: { pronouns: "she/her" },
+        competences: [],
+        pinned: false,
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      },
+      ""
+    );
+
+    const mock = await startMockOpenAiServer(["Faelen frowns. ", "His hand tightens on the plumb-line."]);
+    try {
+      await writeFile(
+        path.join(configRoot, "ai.json"),
+        JSON.stringify({
+          generation: { baseUrl: mock.baseUrl, apiKey: "test-key", model: "mock-model" },
+          cacheEnabled: false,
+        })
+      );
+
+      const res = await POST(makeRequest({ message: "I watch Faelen closely." }), ctxFor("the-hollow-wick"));
+      expect(res.status).toBe(200);
+      await readAll(res);
+    } finally {
+      mock.server.close();
+      await writeFile(
+        path.join(configRoot, "ai.json"),
+        JSON.stringify({
+          generation: { baseUrl: mockBaseUrl, apiKey: "test-key", model: "mock-model" },
+          cacheEnabled: false,
+        })
+      );
+    }
+
+    const flags = await store.listAuditFlags("the-hollow-wick");
+    expect(flags).toHaveLength(1);
+    expect(flags[0]).toMatchObject({ status: "open", entityId: "faelen", expected: "she/her" });
+
+    // The check only ever flags — it must never write to the retraction ledger by itself.
+    const { retractions } = await store.readRetractions("the-hollow-wick");
+    expect(retractions).toHaveLength(0);
+
+    // Confirming the flag is the only way it becomes a real retraction.
+    await store.confirmAuditFlag("the-hollow-wick", flags[0].id);
+    const afterConfirm = await store.readRetractions("the-hollow-wick");
+    expect(afterConfirm.retractions).toHaveLength(1);
+    const confirmedFlags = await store.listAuditFlags("the-hollow-wick");
+    expect(confirmedFlags[0].status).toBe("confirmed");
+  });
+});

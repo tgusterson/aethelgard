@@ -21,6 +21,12 @@ import {
 } from "@/lib/store";
 import { createClient } from "@/lib/ai/client";
 
+/** Strips a ```json ... ``` or ``` ... ``` wrapper if present; returns the input unchanged otherwise. */
+function stripJsonFence(raw: string): string {
+  const match = raw.trim().match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return match ? match[1] : raw;
+}
+
 const EXTRACTION_SCHEMA_EXAMPLE = {
   entityUpdates: [
     { entityId: "faelen", summary: "optional", tags: ["optional"], fields: { mood: "wary" }, appendToBody: "optional" },
@@ -76,6 +82,10 @@ export async function buildExtractionContext(
     "",
     "Rules:",
     "- Only propose changes actually implied by this exchange. Don't invent unrelated detail.",
+    "- `summary` is a general, evergreen one-line identity descriptor shown in the manifest for scenes " +
+      "that don't otherwise involve this entity — don't rewrite it to describe what just happened in " +
+      "this specific scene. Prefer `appendToBody` or a `relationshipEntries` note for scene-specific " +
+      "developments instead.",
     "- Never try to overwrite a field marked LOCKED below with a different value — if the scene text " +
       "seems to conflict with a locked fact, report it under `contradictions` instead. (Locked-field " +
       "writes are dropped automatically regardless, but flagging it is still useful.)",
@@ -156,7 +166,9 @@ export async function runExtraction(campaignId: string, sceneId: string, aiConfi
     const raw = completion.choices[0]?.message?.content ?? "";
     let parsedJson: unknown;
     try {
-      parsedJson = JSON.parse(raw);
+      // Models occasionally wrap JSON in a markdown code fence despite being told not to —
+      // strip it defensively before giving up, rather than failing on an easily-recoverable case.
+      parsedJson = JSON.parse(stripJsonFence(raw));
     } catch {
       await appendExtractionLog(campaignId, {
         at: nowIso(),
@@ -164,7 +176,9 @@ export async function runExtraction(campaignId: string, sceneId: string, aiConfi
         status: "invalid-json",
         contradictions: [],
         skipped: [],
-        error: `Model did not return valid JSON: ${raw.slice(0, 200)}`,
+        // Local hobby-scale JSONL file, not a size-constrained system — log the whole thing so
+        // a failure is actually diagnosable later, rather than a useless truncated fragment.
+        error: `Model did not return valid JSON: ${raw}`,
       });
       return;
     }

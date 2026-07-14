@@ -1,5 +1,5 @@
-import type { Campaign, Entity, Scene, TurnRole } from "@/lib/schema";
-import { listEntities, listScenes, readEntity, readScene } from "@/lib/store";
+import type { Campaign, Entity, Retraction, Scene, TurnRole } from "@/lib/schema";
+import { listEntities, listScenes, readEntity, readRetractions, readScene } from "@/lib/store";
 
 export interface ChatMessage {
   role: "user" | "assistant";
@@ -30,6 +30,7 @@ interface FullEntity {
  */
 export async function buildContextPayload(campaignId: string, campaign: Campaign): Promise<ContextPayload> {
   const entities = await listEntities(campaignId);
+  const { retractions } = await readRetractions(campaignId);
   const sceneMetas = await listScenes(campaignId);
   const recentMetas = sceneMetas.slice(-Math.max(1, campaign.recentSceneWindow));
   const recentScenes = (await Promise.all(recentMetas.map((m) => readScene(campaignId, m.id)))).filter(
@@ -57,14 +58,33 @@ export async function buildContextPayload(campaignId: string, campaign: Campaign
     s.turns.map((t) => ({ role: toChatRole(t.role), content: t.text }))
   );
 
-  return { systemPrompt: renderSystemPrompt(campaign, fullEntities, manifestEntities), history };
+  return { systemPrompt: renderSystemPrompt(campaign, fullEntities, manifestEntities, retractions), history };
 }
 
-function renderSystemPrompt(campaign: Campaign, fullEntities: FullEntity[], manifestEntities: Entity[]): string {
+function renderSystemPrompt(
+  campaign: Campaign,
+  fullEntities: FullEntity[],
+  manifestEntities: Entity[],
+  retractions: Retraction[]
+): string {
   const lines: string[] = [
     `You are the Game Master for "${campaign.name}", a solo, prose-driven RPG campaign in the style of an interactive novel.`,
   ];
   if (campaign.description) lines.push("", campaign.description);
+
+  if (retractions.length > 0) {
+    // Placed early and phrased as active corrections, not passive facts to remember — a
+    // retraction exists specifically because something already got this wrong once.
+    lines.push(
+      "",
+      "## Void — corrections to past mistakes, never restate the voided version",
+      "The following were generated incorrectly in an earlier scene and are permanently false. Do not " +
+        "repeat the voided text in any form, even as a callback or joke."
+    );
+    for (const r of retractions) {
+      lines.push(`- VOID: "${r.voidedText}" — ACTUAL: "${r.canonicalText}"`);
+    }
+  }
 
   lines.push(
     "",

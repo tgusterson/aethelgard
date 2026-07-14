@@ -11,14 +11,17 @@ export default async function CampaignPage({ params }: { params: Promise<{ id: s
   const campaign = await readCampaign(id);
   if (!campaign) notFound();
 
-  const scene = await readScene(id, sceneIdForIndex(campaign.activeSceneIndex));
+  const sceneId = sceneIdForIndex(campaign.activeSceneIndex);
+  const scene = await readScene(id, sceneId);
 
   return (
     <ChatView
       campaignId={campaign.id}
       campaignName={campaign.name}
+      sceneId={sceneId}
       sceneTitle={scene?.meta.title ?? `Scene ${campaign.activeSceneIndex + 1}`}
       initialTurns={scene?.turns ?? []}
+      immersiveModeDefault={campaign.immersiveModeDefault}
     />
   );
 }

@@ -199,6 +199,25 @@ describe("runExtraction", () => {
     expect(faelen?.entity.fields.mood).toBe("wary");
   });
 
+  it("recovers when the model wraps otherwise-valid JSON in a markdown code fence", async () => {
+    const campaignId = "extraction-fenced-json";
+    await setUpCampaign(campaignId);
+
+    const fenced = '```json\n{"entityUpdates":[{"entityId":"faelen","fields":{"mood":"resolute"}}]}\n```';
+    const { server, baseUrl } = await startMockServer(fenced);
+    try {
+      await engine.runExtraction(campaignId, "scene-0000", aiConfigFor(baseUrl));
+    } finally {
+      server.close();
+    }
+
+    const log = await store.listExtractionLog(campaignId);
+    expect(log.at(-1)?.status).toBe("applied");
+
+    const faelen = await store.readEntity(campaignId, "faelen");
+    expect(faelen?.entity.fields.mood).toBe("resolute");
+  });
+
   it("logs failed instead of throwing when the upstream request errors", async () => {
     const campaignId = "extraction-upstream-down";
     await setUpCampaign(campaignId);

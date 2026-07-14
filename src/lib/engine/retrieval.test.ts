@@ -124,4 +124,23 @@ describe("buildContextPayload", () => {
       { role: "user", content: "I ask her what's wrong." },
     ]);
   });
+
+  it("actively feeds retractions into the prompt, phrased as corrections", async () => {
+    await store.addRetraction("the-hollow-wick", {
+      id: "retraction-1",
+      entityId: "faelen",
+      voidedText: "Faelen's name is Vaelen.",
+      canonicalText: "Faelen's name is Faelen — Vaelen never happened.",
+      note: "Caught a silent retcon.",
+      createdAt: nowIso(),
+    });
+
+    const campaign = await store.readCampaign("the-hollow-wick");
+    if (!campaign) throw new Error("expected campaign");
+    const { systemPrompt } = await retrieval.buildContextPayload("the-hollow-wick", campaign);
+
+    expect(systemPrompt).toContain("## Void — corrections to past mistakes");
+    expect(systemPrompt).toContain('VOID: "Faelen\'s name is Vaelen."');
+    expect(systemPrompt).toContain('ACTUAL: "Faelen\'s name is Faelen — Vaelen never happened."');
+  });
 });

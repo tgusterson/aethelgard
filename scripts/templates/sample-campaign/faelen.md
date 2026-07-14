@@ -4,6 +4,7 @@ name: Faelen
 summary: A structural mage who thinks in load paths and stress fractures; your only steady ally in the Wick.
 tags: [companion, mage]
 locked: [canonicalDescription, pronouns]
+pinned: true
 fields:
   canonicalDescription: >
     Tall, sharp-shouldered, a scar through one eyebrow that makes her look permanently

@@ -91,6 +91,44 @@ body {
   border-left: 2px solid var(--line);
 }
 
+/* Verbose-mode mechanical trail: quiet, never intrudes on the prose. */
+.roll-tag {
+  font-family: var(--type-sans);
+  font-size: 0.68rem;
+  letter-spacing: 0.03em;
+  color: var(--brass);
+  border-left: 2px solid var(--brass);
+  padding-left: 0.6rem;
+  margin: -0.75rem 0 1.25rem;
+}
+
+/* Quiet corner chrome: the only persistent controls outside the prose column. */
+.glyph-btn {
+  background: none;
+  border: none;
+  color: var(--ink-soft);
+  cursor: pointer;
+  padding: 0.3rem;
+  border-radius: 3px;
+  display: flex;
+  transition: color 0.2s ease;
+}
+.glyph-btn:hover,
+.glyph-btn:focus-visible {
+  color: var(--accent);
+}
+.glyph-btn:focus-visible {
+  outline: 1px solid var(--brass);
+  outline-offset: 2px;
+}
+.glyph-btn.active {
+  color: var(--brass);
+}
+.glyph-btn svg {
+  width: 17px;
+  height: 17px;
+}
+
 .cursor-blink {
   display: inline-block;
   width: 0.55ch;

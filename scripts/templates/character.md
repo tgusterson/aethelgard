@@ -4,6 +4,10 @@ name: Example Character
 summary: One-line summary shown in the manifest when this entity isn't in the active retrieval window.
 tags: [companion]
 locked: [canonicalDescription, pronouns]
+# pinned: true  # uncomment for a steady companion who should always have full canon (locked
+#                 fields included) loaded into context, even in scenes that never name them
+#                 directly — otherwise retrieval only pulls an entity's manifest summary
+#                 (no locked fields) unless its name literally appears in the recent scene text.
 fields:
   canonicalDescription: >
     The exact, locked physical description. Extraction can never rewrite this — only an
