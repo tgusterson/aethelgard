@@ -92,6 +92,10 @@ export async function buildExtractionContext(
     "- Only mark a clue delivered if the scene text plausibly delivered it: `delivered-seen` if the " +
       "player would have clearly noticed it, `delivered-missed` if it was present but easy to overlook.",
     '- New entity ids must be lowercase-kebab-case derived from the name (e.g. "Old Tomas" -> "old-tomas").',
+    '- A new entity\'s `type` must be exactly one of: character, item, location, faction, concept — there ' +
+      "is no \"creature\" or \"other\". Use `character` for anything with agency (a monster, spirit, or " +
+      "animate force counts), `location` for a place or spatial feature, and `concept` only when nothing " +
+      "else fits. An invalid type discards the entire proposal, not just that entity.",
     "- If nothing needs to change, return empty arrays for everything — that's a normal, common result.",
     "- Respond with ONLY a JSON object matching this exact shape, no prose, no markdown fences:",
     JSON.stringify(EXTRACTION_SCHEMA_EXAMPLE, null, 2),

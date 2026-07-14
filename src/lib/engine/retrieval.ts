@@ -109,7 +109,17 @@ function renderSystemPrompt(
       "impossible.",
     "- You choose `lane` (in-lane / adjacent / out-of-lane) by comparing the action to the acting " +
       "character's competences listed below — the mechanical bonus/penalty is computed for you from that, " +
-      "not something you calculate yourself.",
+      "not something you calculate yourself. If there's no tracked entity for whoever's acting (e.g. the " +
+      "player character isn't in canon as its own entity yet), use `adjacent` as the default rather than " +
+      "guessing a lane or leaving it unresolved.",
+    "- Never ask the player to clarify game-mechanical details (their lane, a difficulty, whether to roll) " +
+      "as visible narration — either call the tool with a reasonable judgment call, or don't call it and " +
+      "just keep narrating in prose. A half-formed tool call written out as text is a bug, not an answer.",
+    "- Never show your mechanical reasoning as visible text either, even after you've actually called the " +
+      "tool — no \"Difficulty: 13\", no \"Lane: adjacent\", no \"Status:\" blocks, no bullet-point character " +
+      "sheets, nothing that looks like game notes. The player should only ever see story prose. If you " +
+      "catch yourself writing a heading, a bold label, or a bracketed aside about mechanics, delete it " +
+      "and narrate the same moment in prose instead.",
     "- If an action looks likely to fail given the character's lane, you can still let them attempt it — " +
       "consider giving a grounded, in-fiction hint of the difficulty first (a tell, a strain, a cost " +
       "already visible) rather than either silently succeeding anyway or flatly blocking the attempt " +
