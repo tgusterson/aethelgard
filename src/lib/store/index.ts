@@ -8,3 +8,4 @@ export * from "./retraction-store";
 export * from "./fear-store";
 export * from "./roll-store";
 export * from "./ai-config-store";
+export * from "./extraction-log-store";

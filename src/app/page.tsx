@@ -9,7 +9,7 @@ export default async function Home() {
   const campaigns = await listCampaigns();
 
   return (
-    <main className="mx-auto flex w-full max-w-[64ch] flex-1 flex-col justify-center px-6 py-16">
+    <main className="mx-auto flex w-full max-w-[64ch] flex-1 flex-col justify-start px-6 py-16 sm:justify-center">
       <p className="font-sans text-xs uppercase tracking-wide text-ink-faint">Æthelgard</p>
       <h1 className="mt-1 font-serif text-2xl text-ink">
         {campaigns.length === 0 ? "No campaigns yet" : "Campaigns"}

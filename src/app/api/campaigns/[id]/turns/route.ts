@@ -1,5 +1,5 @@
 import { createClient } from "@/lib/ai/client";
-import { buildContextPayload, getOrCreateActiveScene } from "@/lib/engine";
+import { buildContextPayload, getOrCreateActiveScene, runExtraction } from "@/lib/engine";
 import { appendTurn, readCampaign, readOrSeedAiConfig } from "@/lib/store";
 
 export async function POST(request: Request, ctx: RouteContext<"/api/campaigns/[id]/turns">) {
@@ -58,6 +58,12 @@ export async function POST(request: Request, ctx: RouteContext<"/api/campaigns/[
           if (full.trim()) {
             try {
               await appendTurn(campaignId, scene.meta.id, { role: "gm", text: full.trim() });
+              // Fire-and-forget: never awaited, never blocks the response or the player's next
+              // action. Runs on the Node event loop after this request has already finished —
+              // fine for a self-hosted long-running process, not a serverless function.
+              runExtraction(campaignId, scene.meta.id, aiConfig).catch((err) => {
+                console.error("Background extraction failed:", err);
+              });
             } catch (err) {
               console.error("Failed to persist GM turn:", err);
             }

@@ -9,3 +9,4 @@ export * from "./fear";
 export * from "./roll";
 export * from "./scene";
 export * from "./ai-config";
+export * from "./extraction";

@@ -13,3 +13,8 @@ export type IsoTimestamp = z.infer<typeof isoTimestampSchema>;
 export function nowIso(): IsoTimestamp {
   return new Date().toISOString();
 }
+
+/** Generates a kebab-case id (e.g. for relationship log entries) that satisfies idSchema. */
+export function generateId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
