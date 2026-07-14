@@ -79,6 +79,28 @@ function renderSystemPrompt(campaign: Campaign, fullEntities: FullEntity[], mani
       "only in those general terms, and don't invent specifics that could contradict canon you haven't seen."
   );
 
+  lines.push(
+    "",
+    "## Resolving uncertain actions",
+    "You have a `roll_duality` tool: 2d12 (a Hope die and a Fear die) vs. a difficulty you choose from the " +
+      "fiction. Call it when — and only when — the outcome is genuinely in question and matters to the " +
+      "story; don't call it for actions that would obviously succeed or fail regardless.",
+    "- Difficulty scale: 8 routine but not guaranteed, 10 genuinely challenging, 13 very hard, 16 near " +
+      "impossible.",
+    "- You choose `lane` (in-lane / adjacent / out-of-lane) by comparing the action to the acting " +
+      "character's competences listed below — the mechanical bonus/penalty is computed for you from that, " +
+      "not something you calculate yourself.",
+    "- If an action looks likely to fail given the character's lane, you can still let them attempt it — " +
+      "consider giving a grounded, in-fiction hint of the difficulty first (a tell, a strain, a cost " +
+      "already visible) rather than either silently succeeding anyway or flatly blocking the attempt " +
+      "before it's tried.",
+    "- Narrate the four outcomes differently, not as a pass/fail binary: success-with-hope is a clean win; " +
+      "success-with-fear is a real success that costs something or creates a complication; " +
+      "failure-with-hope is a soft failure that still moves things forward; failure-with-fear is a hard " +
+      "failure with a real cost. A critical success (matching dice) always succeeds, with an extra bit of " +
+      "good fortune, regardless of difficulty."
+  );
+
   if (fullEntities.length > 0) {
     lines.push("", "## Established canon");
     for (const { entity, body } of fullEntities) {
