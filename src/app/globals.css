@@ -1,26 +1,72 @@
 @import "tailwindcss";
 
+/*
+ * Design tokens carried over from the approved chat-surface direction study:
+ * a leather journal read by lamplight, not a SaaS chat widget. "Vellum" (light)
+ * and "Nightglass" (dark) — see the mockup for the material story behind these.
+ */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --paper: #e5e0d2;
+  --paper-raised: #dcd5c3;
+  --ink: #2a251f;
+  --ink-soft: #625a4c;
+  --ink-faint: #8a8271;
+  --accent: #7a2a2e;
+  --brass: #8f7635;
+  --line: #cbc2ac;
+  --type-serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  --type-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+    --paper: #16141a;
+    --paper-raised: #1e1b22;
+    --ink: #e8e1d0;
+    --ink-soft: #9c9384;
+    --ink-faint: #6e6759;
+    --accent: #b5555b;
+    --brass: #b89a5c;
+    --line: #322e38;
   }
 }
 
+:root[data-theme="dark"] {
+  --paper: #16141a;
+  --paper-raised: #1e1b22;
+  --ink: #e8e1d0;
+  --ink-soft: #9c9384;
+  --ink-faint: #6e6759;
+  --accent: #b5555b;
+  --brass: #b89a5c;
+  --line: #322e38;
+}
+:root[data-theme="light"] {
+  --paper: #e5e0d2;
+  --paper-raised: #dcd5c3;
+  --ink: #2a251f;
+  --ink-soft: #625a4c;
+  --ink-faint: #8a8271;
+  --accent: #7a2a2e;
+  --brass: #8f7635;
+  --line: #cbc2ac;
+}
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-paper-raised: var(--paper-raised);
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-ink-faint: var(--ink-faint);
+  --color-accent: var(--accent);
+  --color-brass: var(--brass);
+  --color-line: var(--line);
+  --font-serif: var(--type-serif);
+  --font-sans: var(--type-sans);
+}
+
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--type-serif);
 }
