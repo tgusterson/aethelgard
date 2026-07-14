@@ -183,6 +183,7 @@ describe("POST /api/campaigns/[id]/turns — pronoun consistency check", () => {
         fields: { pronouns: "she/her" },
         competences: [],
         pinned: false,
+        isPlayer: false,
         createdAt: nowIso(),
         updatedAt: nowIso(),
       },

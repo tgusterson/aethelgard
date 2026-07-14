@@ -1,7 +1,13 @@
+import type { ZodType } from "zod";
 import {
-  extractionResultSchema,
+  clueDeliveryProposalSchema,
+  contradictionFlagSchema,
+  countdownTickProposalSchema,
+  entityPatchProposalSchema,
   generateId,
+  newEntityProposalSchema,
   nowIso,
+  relationshipProposalSchema,
   resolveExtractionConfig,
   type AiConfig,
   type Entity,
@@ -25,6 +31,29 @@ import { createClient } from "@/lib/ai/client";
 function stripJsonFence(raw: string): string {
   const match = raw.trim().match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   return match ? match[1] : raw;
+}
+
+/**
+ * Validates one array field of the extraction response against its own item schema, keeping
+ * whatever items pass and recording the rest as skipped — one bad proposal (e.g. an entity with
+ * an out-of-enum `type`) no longer discards every other valid proposal in the same response, the
+ * way a single whole-object schema.safeParse used to.
+ */
+function extractValidItems<T>(raw: unknown, key: string, itemSchema: ZodType<T>, skipped: string[]): T[] {
+  const container = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const arr = container[key];
+  if (!Array.isArray(arr)) return [];
+
+  const valid: T[] = [];
+  arr.forEach((item, i) => {
+    const parsed = itemSchema.safeParse(item);
+    if (parsed.success) {
+      valid.push(parsed.data);
+    } else {
+      skipped.push(`${key}[${i}]: ${parsed.error.issues[0]?.message ?? "invalid"}`);
+    }
+  });
+  return valid;
 }
 
 const EXTRACTION_SCHEMA_EXAMPLE = {
@@ -187,20 +216,14 @@ export async function runExtraction(campaignId: string, sceneId: string, aiConfi
       return;
     }
 
-    const validated = extractionResultSchema.safeParse(parsedJson);
-    if (!validated.success) {
-      await appendExtractionLog(campaignId, {
-        at: nowIso(),
-        sceneId,
-        status: "invalid-json",
-        contradictions: [],
-        skipped: [],
-        error: validated.error.message,
-      });
-      return;
-    }
-
-    const result = validated.data;
+    const result = {
+      entityUpdates: extractValidItems(parsedJson, "entityUpdates", entityPatchProposalSchema, skipped),
+      newEntities: extractValidItems(parsedJson, "newEntities", newEntityProposalSchema, skipped),
+      relationshipEntries: extractValidItems(parsedJson, "relationshipEntries", relationshipProposalSchema, skipped),
+      clueDeliveries: extractValidItems(parsedJson, "clueDeliveries", clueDeliveryProposalSchema, skipped),
+      countdownTicks: extractValidItems(parsedJson, "countdownTicks", countdownTickProposalSchema, skipped),
+      contradictions: extractValidItems(parsedJson, "contradictions", contradictionFlagSchema, skipped),
+    };
     const counts = {
       entityUpdates: 0,
       newEntities: 0,
@@ -244,6 +267,7 @@ export async function runExtraction(campaignId: string, sceneId: string, aiConfi
         fields: proposal.fields,
         competences: [],
         pinned: false,
+        isPlayer: false,
         createdAt: nowIso(),
         updatedAt: nowIso(),
       };

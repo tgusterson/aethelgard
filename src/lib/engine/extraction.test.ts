@@ -78,6 +78,7 @@ async function setUpCampaign(id: string) {
       fields: { canonicalDescription: "Tall, sharp-shouldered.", mood: "wary" },
       competences: [],
       pinned: false,
+      isPlayer: false,
       createdAt: nowIso(),
       updatedAt: nowIso(),
     },
@@ -216,6 +217,37 @@ describe("runExtraction", () => {
 
     const faelen = await store.readEntity(campaignId, "faelen");
     expect(faelen?.entity.fields.mood).toBe("resolute");
+  });
+
+  it("applies valid proposals even when a different category has an invalid item", async () => {
+    const campaignId = "extraction-partial-failure";
+    await setUpCampaign(campaignId);
+
+    // A real failure mode hit live: the model proposes a new entity with an out-of-enum `type`
+    // (e.g. "creature") alongside an otherwise-valid entityUpdate. The bad newEntity must not
+    // block the good entityUpdate from applying.
+    const mixed = JSON.stringify({
+      entityUpdates: [{ entityId: "faelen", fields: { mood: "resolute" } }],
+      newEntities: [{ id: "curator", type: "creature", name: "The Curator", summary: "one line", tags: [], fields: {} }],
+    });
+    const { server, baseUrl } = await startMockServer(mixed);
+    try {
+      await engine.runExtraction(campaignId, "scene-0000", aiConfigFor(baseUrl));
+    } finally {
+      server.close();
+    }
+
+    const log = await store.listExtractionLog(campaignId);
+    const entry = log.at(-1);
+    expect(entry?.status).toBe("applied");
+    expect(entry?.appliedCounts?.entityUpdates).toBe(1);
+    expect(entry?.appliedCounts?.newEntities).toBe(0);
+    expect(entry?.skipped.some((s) => s.includes("newEntities[0]"))).toBe(true);
+
+    const faelen = await store.readEntity(campaignId, "faelen");
+    expect(faelen?.entity.fields.mood).toBe("resolute");
+    const curator = await store.readEntity(campaignId, "curator");
+    expect(curator).toBeUndefined();
   });
 
   it("logs failed instead of throwing when the upstream request errors", async () => {

@@ -34,13 +34,13 @@ describe("import-markdown CLI (subprocess)", () => {
   it("imports the bundled sample campaign end-to-end", async () => {
     const { stdout } = await runCli(["cli-test-hollow-wick", "scripts/templates/sample-campaign"]);
     expect(stdout).toContain('Created campaign "The Hollow Wick"');
-    expect(stdout).toContain("3/3 entities imported");
+    expect(stdout).toContain("4/4 entities imported");
 
     const campaign = await store.readCampaign("cli-test-hollow-wick");
     expect(campaign?.name).toBe("The Hollow Wick");
 
     const entities = await store.listEntities("cli-test-hollow-wick");
-    expect(entities.map((e) => e.name).sort()).toEqual(["Faelen", "The Mourning Blade", "The Wick Tower"]);
+    expect(entities.map((e) => e.name).sort()).toEqual(["Faelen", "The Mourning Blade", "The Wick Tower", "You"]);
 
     const blade = entities.find((e) => e.id === "mourning-blade");
     expect(blade?.locked).toContain("canonicalDescription");

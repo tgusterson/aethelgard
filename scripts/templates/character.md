@@ -8,6 +8,10 @@ locked: [canonicalDescription, pronouns]
 #                 fields included) loaded into context, even in scenes that never name them
 #                 directly — otherwise retrieval only pulls an entity's manifest summary
 #                 (no locked fields) unless its name literally appears in the recent scene text.
+# isPlayer: true  # uncomment for the player's own character. Always full-context like pinned,
+#                   PLUS called out by name in the system prompt so the model has real
+#                   competences to read a `lane` from for the player's own actions — without
+#                   this, every player action falls back to the flat "adjacent" default.
 fields:
   canonicalDescription: >
     The exact, locked physical description. Extraction can never rewrite this — only an

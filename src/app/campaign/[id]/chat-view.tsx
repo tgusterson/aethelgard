@@ -3,6 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { RollEntry, Turn } from "@/lib/schema";
+// Direct submodule path, never the "@/lib/engine" barrel — that barrel also re-exports
+// server-only modules (retrieval.ts, extraction.ts) that pull in Node's fs and would break
+// the client bundle. narration-filter.ts has zero dependencies, safe to share as-is.
+import { stripMetaLeaks } from "@/lib/engine/narration-filter";
 import { SessionLogPanel, type LogData } from "./session-log-panel";
 
 interface ChatViewProps {
@@ -91,7 +95,10 @@ export function ChatView({ campaignId, campaignName, sceneId, sceneTitle, initia
       }
 
       if (full.trim()) {
-        setTurns((prev) => [...prev, { role: "gm", text: full.trim() }]);
+        // Same cleanup the server applies before persisting — see narration-filter.ts. The live
+        // typing animation above already showed the raw text; this only affects what gets
+        // committed to the visible transcript once the turn is done.
+        setTurns((prev) => [...prev, { role: "gm", text: stripMetaLeaks(full.trim()) }]);
 
         // Correlate rolls to this turn by comparing counts before/after, rather than hacking
         // the plain-text streaming protocol to carry structured data inline.

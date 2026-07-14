@@ -11,6 +11,7 @@ function makeEntity(overrides: Partial<Entity> & Pick<Entity, "id" | "name">): E
     fields: {},
     competences: [],
     pinned: false,
+    isPlayer: false,
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
     ...overrides,

@@ -45,7 +45,7 @@ export async function buildContextPayload(campaignId: string, campaign: Campaign
   const fullEntities: FullEntity[] = [];
   const manifestEntities: Entity[] = [];
   for (const entity of entities) {
-    const touched = entity.pinned || recentText.includes(entity.name.toLowerCase());
+    const touched = entity.pinned || entity.isPlayer || recentText.includes(entity.name.toLowerCase());
     if (touched) {
       const full = await readEntity(campaignId, entity.id);
       if (full) fullEntities.push(full);
@@ -90,6 +90,10 @@ function renderSystemPrompt(
     "",
     "## How to narrate",
     '- Write in the second person ("you"), in literary prose — not a game manual.',
+    "- Plain prose paragraphs only. Never use markdown formatting of any kind in your response — no " +
+      "**bold**, no bullet or numbered lists, no headings, no horizontal rules (***/---), no " +
+      '"Status:"-style labeled blocks. If a moment feels like it needs a list or a table, describe it in ' +
+      "a sentence instead.",
     "- The player's actions have real stakes. Don't automatically succeed at everything just to keep the " +
       "story moving; let some things be hard, costly, or genuinely uncertain, and let failure or partial " +
       "success open new directions rather than dead ends.",
@@ -109,9 +113,9 @@ function renderSystemPrompt(
       "impossible.",
     "- You choose `lane` (in-lane / adjacent / out-of-lane) by comparing the action to the acting " +
       "character's competences listed below — the mechanical bonus/penalty is computed for you from that, " +
-      "not something you calculate yourself. If there's no tracked entity for whoever's acting (e.g. the " +
-      "player character isn't in canon as its own entity yet), use `adjacent` as the default rather than " +
-      "guessing a lane or leaving it unresolved.",
+      "not something you calculate yourself. For the player's own actions, use the entity marked PLAYER " +
+      "CHARACTER below if one exists — always check their competences first, don't default to adjacent " +
+      "just because it's easier. Only use `adjacent` when no player-character entity exists at all.",
     "- Never ask the player to clarify game-mechanical details (their lane, a difficulty, whether to roll) " +
       "as visible narration — either call the tool with a reasonable judgment call, or don't call it and " +
       "just keep narrating in prose. A half-formed tool call written out as text is a bug, not an answer.",
@@ -134,7 +138,10 @@ function renderSystemPrompt(
   if (fullEntities.length > 0) {
     lines.push("", "## Established canon");
     for (const { entity, body } of fullEntities) {
-      lines.push("", `### ${entity.name} — ${entity.type}`, entity.summary);
+      const heading = entity.isPlayer
+        ? `### ${entity.name} — ${entity.type} [PLAYER CHARACTER]`
+        : `### ${entity.name} — ${entity.type}`;
+      lines.push("", heading, entity.summary);
       const lockedSet = new Set(entity.locked);
       const lockedFields = Object.entries(entity.fields).filter(([k]) => lockedSet.has(k));
       const openFields = Object.entries(entity.fields).filter(([k]) => !lockedSet.has(k));

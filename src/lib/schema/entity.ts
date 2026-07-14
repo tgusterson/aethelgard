@@ -53,6 +53,14 @@ export const entitySchema = z.object({
   competences: z.array(competenceSchema).default([]),
   /** Always full-text in retrieval, regardless of the recent-scene window. */
   pinned: z.boolean().default(false),
+  /**
+   * Marks the player's own character. Always full-text in retrieval like `pinned`, and called
+   * out explicitly in the generation prompt so the model has real competences to read a `lane`
+   * from for the player's own actions, instead of defaulting to `adjacent` for lack of anywhere
+   * else to look. Never settable by extraction (not part of EntityPatch/NewEntityProposal) — a
+   * human decision, same tier as locked fields.
+   */
+  isPlayer: z.boolean().default(false),
   createdAt: isoTimestampSchema,
   updatedAt: isoTimestampSchema,
 });

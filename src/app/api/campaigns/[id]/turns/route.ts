@@ -1,7 +1,13 @@
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
 import { createClient } from "@/lib/ai/client";
 import { ROLL_DUALITY_TOOL_NAME, executeRollDuality, rollDualityTool } from "@/lib/ai/tools";
-import { buildContextPayload, checkPronounConsistency, getOrCreateActiveScene, runExtraction } from "@/lib/engine";
+import {
+  buildContextPayload,
+  checkPronounConsistency,
+  getOrCreateActiveScene,
+  runExtraction,
+  stripMetaLeaks,
+} from "@/lib/engine";
 import { generateId, nowIso } from "@/lib/schema";
 import { addAuditFlag, appendTurn, listEntities, readCampaign, readOrSeedAiConfig } from "@/lib/store";
 
@@ -158,7 +164,12 @@ export async function POST(request: Request, ctx: RouteContext<"/api/campaigns/[
         } finally {
           if (full.trim()) {
             try {
-              const gmText = full.trim();
+              // Defense in depth: a weaker model occasionally narrates visible game-notes
+              // ("**Difficulty:**", a bare "***" rule) instead of clean prose despite being told
+              // not to. The live stream already sent the raw text — this can't unsend those
+              // bytes — but the canonical record (and what the client commits to its own
+              // transcript, see chat-view.tsx) stays clean regardless.
+              const gmText = stripMetaLeaks(full.trim());
               await appendTurn(campaignId, scene.meta.id, { role: "gm", text: gmText });
 
               // Deterministic, no LLM call — cheap enough to run synchronously. Only ever

@@ -39,6 +39,7 @@ beforeAll(async () => {
       fields: { canonicalDescription: "Tall, sharp-shouldered.", mood: "wary" },
       competences: [{ domain: "structural-magic", lane: "in-lane", grounding: "Trained as a mason." }],
       pinned: false,
+      isPlayer: false,
       createdAt: nowIso(),
       updatedAt: nowIso(),
     },
@@ -57,6 +58,7 @@ beforeAll(async () => {
       fields: {},
       competences: [],
       pinned: true,
+      isPlayer: false,
       createdAt: nowIso(),
       updatedAt: nowIso(),
     },
@@ -75,6 +77,7 @@ beforeAll(async () => {
       fields: {},
       competences: [],
       pinned: false,
+      isPlayer: false,
       createdAt: nowIso(),
       updatedAt: nowIso(),
     },
@@ -142,5 +145,35 @@ describe("buildContextPayload", () => {
     expect(systemPrompt).toContain("## Void — corrections to past mistakes");
     expect(systemPrompt).toContain('VOID: "Faelen\'s name is Vaelen."');
     expect(systemPrompt).toContain('ACTUAL: "Faelen\'s name is Faelen — Vaelen never happened."');
+  });
+
+  it("always gives full text to the player-character entity and marks it as such", async () => {
+    await store.writeEntity(
+      "the-hollow-wick",
+      {
+        id: "you",
+        type: "character",
+        name: "You",
+        summary: "The player character.",
+        tags: ["player"],
+        locked: [],
+        fields: {},
+        competences: [{ domain: "physical-daring", lane: "in-lane", grounding: "Not afraid to act first." }],
+        pinned: false,
+        isPlayer: true,
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      },
+      ""
+    );
+
+    const campaign = await store.readCampaign("the-hollow-wick");
+    if (!campaign) throw new Error("expected campaign");
+    // Never mentioned by name in recent scene text — only isPlayer should force full inclusion.
+    const { systemPrompt } = await retrieval.buildContextPayload("the-hollow-wick", campaign);
+
+    expect(systemPrompt).toContain("### You — character [PLAYER CHARACTER]");
+    expect(systemPrompt).toContain("physical-daring (in-lane): Not afraid to act first.");
+    expect(systemPrompt).toContain("use the entity marked PLAYER CHARACTER");
   });
 });
