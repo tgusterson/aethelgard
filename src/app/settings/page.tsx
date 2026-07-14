@@ -71,7 +71,7 @@ export default function SettingsPage() {
       </p>
 
       <form onSubmit={handleSave} className="mt-10 flex flex-col gap-10">
-        <fieldset className="flex flex-col gap-4">
+        <fieldset className="flex min-w-0 flex-col gap-4">
           <legend className="font-serif [font-variant:small-caps] text-lg text-ink">Generation</legend>
           <Field label="Base URL" hint={`e.g. ${GEMINI_BASE_URL}`}>
             <input
@@ -113,7 +113,7 @@ export default function SettingsPage() {
         </label>
 
         {useSeparateExtraction && (
-          <fieldset className="flex flex-col gap-4">
+          <fieldset className="flex min-w-0 flex-col gap-4">
             <legend className="font-serif [font-variant:small-caps] text-lg text-ink">Extraction</legend>
             <Field label="Base URL">
               <input
