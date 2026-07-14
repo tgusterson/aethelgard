@@ -51,6 +51,8 @@ export const entitySchema = z.object({
   locked: z.array(z.string()).default([]),
   fields: entityFieldsSchema.default({}),
   competences: z.array(competenceSchema).default([]),
+  /** Always full-text in retrieval, regardless of the recent-scene window. */
+  pinned: z.boolean().default(false),
   createdAt: isoTimestampSchema,
   updatedAt: isoTimestampSchema,
 });

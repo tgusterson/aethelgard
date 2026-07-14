@@ -80,6 +80,7 @@ describe("entity-store: locked fields", () => {
         competences: [
           { domain: "structural-magic", lane: "in-lane", grounding: "Trained as a mason's apprentice." },
         ],
+        pinned: false,
         createdAt: nowIso(),
         updatedAt: nowIso(),
       },
@@ -156,6 +157,7 @@ describe("entity-store: locked fields", () => {
         locked: [],
         fields: {},
         competences: [],
+        pinned: false,
         createdAt: nowIso(),
         updatedAt: nowIso(),
       },

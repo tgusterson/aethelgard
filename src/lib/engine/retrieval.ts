@@ -1,0 +1,108 @@
+import type { Campaign, Entity, Scene, TurnRole } from "@/lib/schema";
+import { listEntities, listScenes, readEntity, readScene } from "@/lib/store";
+
+export interface ChatMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+function toChatRole(role: TurnRole): "user" | "assistant" {
+  return role === "player" ? "user" : "assistant";
+}
+
+export interface ContextPayload {
+  systemPrompt: string;
+  /** Recent scene turns as chat history, oldest first. Does not include the new player turn. */
+  history: ChatMessage[];
+}
+
+interface FullEntity {
+  entity: Entity;
+  body: string;
+}
+
+/**
+ * Fast, local, no LLM call. An entity is "touched" (full text) if it's pinned
+ * or its name appears in the last `recentSceneWindow` scenes' transcript;
+ * otherwise it's manifest-only (name + summary). This is a keyword heuristic
+ * standing in for the structured touched-entity tagging that Phase 3's
+ * extraction step will add — it can only get more precise from here, not less.
+ */
+export async function buildContextPayload(campaignId: string, campaign: Campaign): Promise<ContextPayload> {
+  const entities = await listEntities(campaignId);
+  const sceneMetas = await listScenes(campaignId);
+  const recentMetas = sceneMetas.slice(-Math.max(1, campaign.recentSceneWindow));
+  const recentScenes = (await Promise.all(recentMetas.map((m) => readScene(campaignId, m.id)))).filter(
+    (s): s is Scene => Boolean(s)
+  );
+
+  const recentText = recentScenes
+    .flatMap((s) => s.turns.map((t) => t.text))
+    .join("\n")
+    .toLowerCase();
+
+  const fullEntities: FullEntity[] = [];
+  const manifestEntities: Entity[] = [];
+  for (const entity of entities) {
+    const touched = entity.pinned || recentText.includes(entity.name.toLowerCase());
+    if (touched) {
+      const full = await readEntity(campaignId, entity.id);
+      if (full) fullEntities.push(full);
+    } else {
+      manifestEntities.push(entity);
+    }
+  }
+
+  const history: ChatMessage[] = recentScenes.flatMap((s) =>
+    s.turns.map((t) => ({ role: toChatRole(t.role), content: t.text }))
+  );
+
+  return { systemPrompt: renderSystemPrompt(campaign, fullEntities, manifestEntities), history };
+}
+
+function renderSystemPrompt(campaign: Campaign, fullEntities: FullEntity[], manifestEntities: Entity[]): string {
+  const lines: string[] = [
+    `You are the Game Master for "${campaign.name}", a solo, prose-driven RPG campaign in the style of an interactive novel.`,
+  ];
+  if (campaign.description) lines.push("", campaign.description);
+
+  lines.push(
+    "",
+    "## How to narrate",
+    '- Write in the second person ("you"), in literary prose — not a game manual.',
+    "- The player's actions have real stakes. Don't automatically succeed at everything just to keep the " +
+      "story moving; let some things be hard, costly, or genuinely uncertain, and let failure or partial " +
+      "success open new directions rather than dead ends.",
+    "- Never contradict or silently rewrite anything marked LOCKED below — that text is canon, verbatim, " +
+      "forever. If you're unsure of a locked detail, ask rather than inventing one.",
+    '- Entities under "Known but undetailed" are real but you only have a one-line summary — refer to them ' +
+      "only in those general terms, and don't invent specifics that could contradict canon you haven't seen."
+  );
+
+  if (fullEntities.length > 0) {
+    lines.push("", "## Established canon");
+    for (const { entity, body } of fullEntities) {
+      lines.push("", `### ${entity.name} — ${entity.type}`, entity.summary);
+      const lockedSet = new Set(entity.locked);
+      const lockedFields = Object.entries(entity.fields).filter(([k]) => lockedSet.has(k));
+      const openFields = Object.entries(entity.fields).filter(([k]) => !lockedSet.has(k));
+      if (lockedFields.length > 0) {
+        lines.push("LOCKED (verbatim, never rewrite):");
+        for (const [key, value] of lockedFields) lines.push(`- ${key}: "${value}"`);
+      }
+      for (const [key, value] of openFields) lines.push(`- ${key}: ${value}`);
+      if (entity.competences.length > 0) {
+        lines.push("Competences:");
+        for (const c of entity.competences) lines.push(`- ${c.domain} (${c.lane}): ${c.grounding}`);
+      }
+      if (body) lines.push("", body);
+    }
+  }
+
+  if (manifestEntities.length > 0) {
+    lines.push("", "## Known but undetailed");
+    for (const entity of manifestEntities) lines.push(`- ${entity.name} (${entity.type}): ${entity.summary}`);
+  }
+
+  return lines.join("\n");
+}
