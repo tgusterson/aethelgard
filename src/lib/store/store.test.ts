@@ -26,6 +26,7 @@ describe("campaign-store", () => {
       id: "the-hollow-wick",
       name: "The Hollow Wick",
       description: "A solo campaign about a tower that remembers.",
+      styleNotes: "",
       createdAt: nowIso(),
       updatedAt: nowIso(),
       immersiveModeDefault: true,
@@ -44,6 +45,7 @@ describe("campaign-store", () => {
         id: "the-hollow-wick",
         name: "Dupe",
         description: "",
+        styleNotes: "",
         createdAt: nowIso(),
         updatedAt: nowIso(),
         immersiveModeDefault: true,
@@ -202,6 +204,30 @@ describe("scene-store", () => {
 
     const afterExtraction = await store.setExtractionStatus(campaignId, "scene-0001", "complete");
     expect(afterExtraction.meta.extraction).toBe("complete");
+
+    expect(scene?.meta.state).toEqual({ purpose: "", actors: [], props: [], openThreads: [], events: [], previously: "" });
+
+    const withPurpose = await store.updateSceneState(campaignId, "scene-0001", () => ({
+      purpose: "Find out who Faelen is hiding from.",
+      actors: [{ name: "Faelen", presence: "present" as const, status: "reading the ledger", where: "beside you" }],
+    }));
+    expect(withPurpose.meta.state.purpose).toBe("Find out who Faelen is hiding from.");
+    expect(withPurpose.meta.state.actors).toHaveLength(1);
+    expect(withPurpose.meta.state.props).toEqual([]); // untouched fields survive the merge
+
+    const withProps = await store.updateSceneState(campaignId, "scene-0001", () => ({
+      props: [{ name: "the ledger", where: "on the landing" }],
+    }));
+    expect(withProps.meta.state.purpose).toBe("Find out who Faelen is hiding from."); // still merged, not clobbered
+    expect(withProps.meta.state.actors).toHaveLength(1);
+    expect(withProps.meta.state.props).toEqual([{ name: "the ledger", where: "on the landing" }]);
+
+    // The reducer sees what's actually on disk, not a caller-held snapshot — this is what makes
+    // two overlapping extractions safe (see updateSceneState's note).
+    const appended = await store.updateSceneState(campaignId, "scene-0001", (current) => ({
+      actors: [...current.actors, { name: "Old Tomas", presence: "present" as const, status: "in the doorway", where: "" }],
+    }));
+    expect(appended.meta.state.actors.map((a) => a.name)).toEqual(["Faelen", "Old Tomas"]);
   });
 
   it("lists scenes in index order", async () => {

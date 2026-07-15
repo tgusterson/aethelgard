@@ -44,6 +44,26 @@ export async function tickCountdown(
   });
 }
 
+/** Marks a triggered countdown's `effectOnZero` as actually narrated — the only thing that stops
+ *  retrieval.ts from telling the GM to deliver it again on every subsequent turn. */
+export async function markCountdownDelivered(
+  campaignId: string,
+  entityId: string,
+  secretId: string
+): Promise<HiddenSecretFile> {
+  return withCampaignLock(campaignId, async () => {
+    const existing = (await readYamlFile(hiddenPath(campaignId, entityId), hiddenSecretFileSchema)) ?? empty(entityId);
+    const next: HiddenSecretFile = {
+      entityId,
+      secrets: existing.secrets.map((s) =>
+        s.id !== secretId || !s.countdown ? s : { ...s, countdown: { ...s.countdown, deliveredAt: nowIso() } }
+      ),
+    };
+    await writeYamlFile(hiddenPath(campaignId, entityId), hiddenSecretFileSchema, next);
+    return next;
+  });
+}
+
 export async function markClueStatus(
   campaignId: string,
   entityId: string,

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { idSchema } from "./common";
+import { idSchema, isoTimestampSchema } from "./common";
 
 /**
  * A named counter that ticks down on defined triggers and fires a written
@@ -15,5 +15,10 @@ export const countdownSchema = z.object({
   tickTrigger: z.string().min(1).describe("What causes this to advance."),
   effectOnZero: z.string().min(1),
   triggered: z.boolean().default(false),
+  /** Set once the GM has actually narrated `effectOnZero` — distinct from `triggered`, which just
+   *  means the countdown hit zero. Without this, a triggered-but-unread countdown (see
+   *  hidden-store.ts's tickCountdown) has no way to ever tell the live narrator to deliver it, and
+   *  an authored payoff sits in the file forever, unfired. */
+  deliveredAt: isoTimestampSchema.optional(),
 });
 export type Countdown = z.infer<typeof countdownSchema>;

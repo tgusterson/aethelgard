@@ -1,7 +1,15 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import matter from "gray-matter";
-import { nowIso, sceneMetaSchema, turnSchema, type Scene, type SceneMeta, type Turn } from "@/lib/schema";
+import {
+  nowIso,
+  sceneMetaSchema,
+  turnSchema,
+  type Scene,
+  type SceneMeta,
+  type SceneState,
+  type Turn,
+} from "@/lib/schema";
 import { scenesDir } from "./paths";
 import { withCampaignLock } from "./mutex";
 
@@ -71,7 +79,14 @@ export async function listScenes(campaignId: string): Promise<SceneMeta[]> {
   return metas.sort((a, b) => a.index - b.index);
 }
 
-export async function createScene(campaignId: string, meta: Omit<SceneMeta, "extraction">, turns: Turn[] = []): Promise<Scene> {
+export async function createScene(
+  campaignId: string,
+  // `state` is optional here even though it's required on `SceneMeta` itself — the schema fills
+  // in the empty default at parse time below, and most callers (an ordinary new scene) have no
+  // draft to seed it with.
+  meta: Omit<SceneMeta, "extraction" | "state"> & { state?: SceneState },
+  turns: Turn[] = []
+): Promise<Scene> {
   const validatedMeta = sceneMetaSchema.parse({ ...meta, extraction: "pending" });
   const validatedTurns = turns.map((t) => turnSchema.parse(t));
   await withCampaignLock(campaignId, async () => {
@@ -103,6 +118,66 @@ export async function commitScene(campaignId: string, sceneId: string): Promise<
     const filePath = path.join(scenesDir(campaignId), file);
     const parsed = matter(await fs.readFile(filePath, "utf8"));
     const meta = sceneMetaSchema.parse({ ...parsed.data, committedAt: nowIso() });
+    const turns = parseTurns(parsed.content);
+    await fs.writeFile(filePath, matter.stringify(serializeTurns(turns), meta), "utf8");
+    return { meta, turns };
+  });
+}
+
+/** Irreversibly deletes every scene at or after `fromIndex` — the backing operation for "reset to
+ *  a previous scene" in the UI. Callers are responsible for confirming with a human first and for
+ *  pointing `activeSceneIndex` somewhere sane afterward (see the scenes/reset route). */
+export async function deleteScenesFrom(campaignId: string, fromIndex: number): Promise<number> {
+  return withCampaignLock(campaignId, async () => {
+    let files: string[];
+    try {
+      files = await fs.readdir(scenesDir(campaignId));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return 0;
+      throw err;
+    }
+    let deleted = 0;
+    for (const file of files) {
+      if (!file.endsWith(".md")) continue;
+      const filePath = path.join(scenesDir(campaignId), file);
+      const raw = await fs.readFile(filePath, "utf8");
+      const meta = sceneMetaSchema.safeParse(matter(raw).data);
+      if (meta.success && meta.data.index >= fromIndex) {
+        await fs.unlink(filePath);
+        deleted++;
+      }
+    }
+    return deleted;
+  });
+}
+
+/**
+ * Shallow-merges the result of `update` into the scene's current state — each key it returns
+ * fully replaces that field (e.g. a returned `actors` array replaces the old one wholesale).
+ *
+ * Takes a reducer rather than a plain patch deliberately. Callers that upsert into an existing
+ * array (extraction's actor/prop/thread patches) have to compute the replacement from the current
+ * state, and computing that *outside* the lock is a lost-update race: extraction reads the scene,
+ * spends seconds in an LLM call, then writes — so two overlapping runs would both merge into the
+ * same stale base and the later write would silently drop the earlier one's changes. Passing a
+ * reducer keeps the read, the merge, and the write inside one lock acquisition, while leaving the
+ * merge logic itself in the engine layer where it belongs (and independently testable).
+ */
+export async function updateSceneState(
+  campaignId: string,
+  sceneId: string,
+  update: (current: SceneState) => Partial<SceneState>
+): Promise<Scene> {
+  return withCampaignLock(campaignId, async () => {
+    const file = await findSceneFile(campaignId, sceneId);
+    if (!file) throw new Error(`Unknown scene "${sceneId}"`);
+    const filePath = path.join(scenesDir(campaignId), file);
+    const parsed = matter(await fs.readFile(filePath, "utf8"));
+    const existingMeta = sceneMetaSchema.parse(parsed.data);
+    const meta = sceneMetaSchema.parse({
+      ...existingMeta,
+      state: { ...existingMeta.state, ...update(existingMeta.state) },
+    });
     const turns = parseTurns(parsed.content);
     await fs.writeFile(filePath, matter.stringify(serializeTurns(turns), meta), "utf8");
     return { meta, turns };

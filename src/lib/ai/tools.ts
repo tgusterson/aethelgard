@@ -97,3 +97,54 @@ export async function executeRollDuality(
 
   return { ...rolled, modifier };
 }
+
+export const END_SCENE_TOOL_NAME = "end_scene";
+
+export const endSceneArgsSchema = z.object({
+  /** One line: what resolved, for the scene's own closing beat — not shown to the player as text,
+   *  just recorded so the boundary review has a plain-language summary of why the scene ended. */
+  resolution: z.string().min(1),
+  /** What the next scene should be for, if the fiction already suggests one — the scene-draft flow
+   *  can use this as a starting point rather than inventing a purpose from nothing. */
+  nextPurpose: z.string().default(""),
+});
+export type EndSceneArgs = z.infer<typeof endSceneArgsSchema>;
+
+export const endSceneTool: ChatCompletionTool = {
+  type: "function",
+  function: {
+    name: END_SCENE_TOOL_NAME,
+    description:
+      "Call this once this scene's purpose is settled — achieved, decisively failed, abandoned, or " +
+      "made moot, all of which end a scene equally well — and the story has reached a natural place " +
+      "to cut away. Call it AFTER finishing your narration for this reply, never instead of it. It " +
+      "never interrupts the player or ends the conversation; it only marks the chapter break so the " +
+      "next scene can be set up properly. If the reply you just wrote reads like the end of a " +
+      "chapter, call it. Don't call it mid-beat or to dodge a hard moment.",
+    parameters: {
+      type: "object",
+      properties: {
+        resolution: {
+          type: "string",
+          description: "One sentence: what resolved, in plain language.",
+        },
+        nextPurpose: {
+          type: "string",
+          description: "Optional: what the next scene should be for, if the fiction already points somewhere.",
+        },
+      },
+      required: ["resolution"],
+    },
+  },
+};
+
+/**
+ * Deliberately trivial — this only validates and acknowledges the call so the model can continue
+ * its narration in the same reply. The real scene-boundary work (committing the scene, running
+ * extraction, drafting the next scene's state) happens in the turn route after the full reply has
+ * streamed, not here — see api/campaigns/[id]/turns/route.ts.
+ */
+export function executeEndScene(rawArgs: unknown): { acknowledged: true } {
+  endSceneArgsSchema.parse(rawArgs);
+  return { acknowledged: true };
+}

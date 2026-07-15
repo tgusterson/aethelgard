@@ -34,12 +34,35 @@ export async function dismissAuditFlag(campaignId: string, flagId: string): Prom
   });
 }
 
+function retractionFromFlag(flag: AuditFlag): Retraction {
+  const base = { id: generateId("retraction"), createdAt: nowIso() };
+  switch (flag.kind) {
+    case "pronoun-mismatch":
+      return {
+        ...base,
+        entityId: flag.entityId,
+        voidedText: `${flag.entityName} was referred to as "${flag.foundWord}"`,
+        canonicalText: `${flag.entityName}'s pronouns are ${flag.expected} — "${flag.foundWord}" was a mistake.`,
+        note: `Confirmed from an auto-flagged pronoun mismatch. Context: "...${flag.snippet}..."`,
+      };
+    case "canon-contradiction":
+      return {
+        ...base,
+        entityId: flag.entityId,
+        voidedText: flag.voidedText,
+        canonicalText: flag.canonicalText,
+        note: `Confirmed from an auto-flagged canon contradiction: ${flag.description}`,
+      };
+  }
+}
+
 /**
  * The only way a flag can affect future generation: a human confirms it's a real mistake, which
- * promotes it into an actual retraction. The deterministic check itself never gets write access
- * to the retraction ledger directly — see the note on auditFlagSchema for why. Writes both files
- * under one lock acquisition (retraction-store's addRetraction isn't reused here, since calling
- * it would take a second, nested lock — see mutex.ts's non-reentrancy note).
+ * promotes it into an actual retraction. Neither the deterministic pronoun check nor extraction's
+ * own contradiction-detection ever gets write access to the retraction ledger directly — see the
+ * note on auditFlagSchema for why. Writes both files under one lock acquisition (retraction-
+ * store's addRetraction isn't reused here, since calling it would take a second, nested lock —
+ * see mutex.ts's non-reentrancy note).
  */
 export async function confirmAuditFlag(campaignId: string, flagId: string): Promise<AuditFlag[]> {
   return withCampaignLock(campaignId, async () => {
@@ -47,14 +70,7 @@ export async function confirmAuditFlag(campaignId: string, flagId: string): Prom
     const flag = existing.flags.find((f) => f.id === flagId);
     if (!flag) return existing.flags;
 
-    const retraction: Retraction = {
-      id: generateId("retraction"),
-      entityId: flag.entityId,
-      voidedText: `${flag.entityName} was referred to as "${flag.foundWord}"`,
-      canonicalText: `${flag.entityName}'s pronouns are ${flag.expected} — "${flag.foundWord}" was a mistake.`,
-      note: `Confirmed from an auto-flagged pronoun mismatch. Context: "...${flag.snippet}..."`,
-      createdAt: nowIso(),
-    };
+    const retraction = retractionFromFlag(flag);
     const existingRetractions = (await readYamlFile(retractionsPath(campaignId), retractionLedgerSchema)) ?? {
       retractions: [],
     };

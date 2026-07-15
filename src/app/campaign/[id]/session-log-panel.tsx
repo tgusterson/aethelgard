@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import type { AuditFlag, ExtractionLogEntry, Retraction, RollEntry, SceneMeta } from "@/lib/schema";
+import type { AuditFlag, ExtractionLogEntry, Retraction, RollEntry, SceneMeta, SceneState } from "@/lib/schema";
 
 export interface LogData {
   scenes: SceneMeta[];
@@ -9,6 +9,10 @@ export interface LogData {
   extractionLog: ExtractionLogEntry[];
   auditFlags: AuditFlag[];
   retractions: Retraction[];
+  activeSceneIndex: number;
+  /** Non-null once the GM has called end_scene — the chat view reads this to render the scene
+   *  boundary in the transcript instead of the composer. */
+  pendingSceneDraft: SceneState | null;
 }
 
 interface SessionLogPanelProps {
@@ -26,6 +30,54 @@ interface SessionLogPanelProps {
  */
 export function SessionLogPanel({ campaignId, open, onClose, data, onDataChange }: SessionLogPanelProps) {
   const [pendingFlagId, setPendingFlagId] = useState<string | null>(null);
+  const [switchingScene, setSwitchingScene] = useState(false);
+  const [confirmingResetIndex, setConfirmingResetIndex] = useState<number | null>(null);
+  const [resettingScene, setResettingScene] = useState(false);
+  const [draftBusy, setDraftBusy] = useState<"accepting" | "discarding" | "regenerating" | null>(null);
+
+  // Derived from the same `data` the parent already fetches (via chat-view's fetchLog), rather
+  // than a second independent request — this is the surface the player reaches by clicking
+  // "Review first" on the chat view's chapter-break block, so it must never disagree with what
+  // that block is showing.
+  const pendingDraft = data?.pendingSceneDraft ?? null;
+
+  // Same refetch-and-propagate pattern as handleFlagAction below: a local-only state update here
+  // would leave the chat view's copy of `pendingSceneDraft` stale, which previously meant the
+  // composer could stay hidden behind a draft the player had already discarded.
+  async function refreshLog() {
+    const res = await fetch(`/api/campaigns/${campaignId}/log`);
+    if (res.ok) onDataChange(await res.json());
+  }
+
+  async function acceptSceneDraft() {
+    setDraftBusy("accepting");
+    try {
+      const res = await fetch(`/api/campaigns/${campaignId}/scene-draft/accept`, { method: "POST" });
+      if (res.ok) window.location.reload();
+    } finally {
+      setDraftBusy(null);
+    }
+  }
+
+  async function discardSceneDraft() {
+    setDraftBusy("discarding");
+    try {
+      const res = await fetch(`/api/campaigns/${campaignId}/scene-draft`, { method: "DELETE" });
+      if (res.ok) await refreshLog();
+    } finally {
+      setDraftBusy(null);
+    }
+  }
+
+  async function regenerateSceneDraft() {
+    setDraftBusy("regenerating");
+    try {
+      const res = await fetch(`/api/campaigns/${campaignId}/scene-draft`, { method: "POST" });
+      if (res.ok) await refreshLog();
+    } finally {
+      setDraftBusy(null);
+    }
+  }
 
   async function handleFlagAction(flagId: string, action: "confirm" | "dismiss") {
     setPendingFlagId(flagId);
@@ -41,6 +93,49 @@ export function SessionLogPanel({ campaignId, open, onClose, data, onDataChange 
       }
     } finally {
       setPendingFlagId(null);
+    }
+  }
+
+  // The chat view's transcript is loaded server-side from the active scene, so switching scenes
+  // needs a full reload rather than client-side state surgery — a rare, deliberate action, not
+  // worth the complexity of teaching ChatView to re-fetch its own turns.
+  async function switchToScene(index: number) {
+    setSwitchingScene(true);
+    try {
+      const res = await fetch(`/api/campaigns/${campaignId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ activeSceneIndex: index }),
+      });
+      if (res.ok) window.location.reload();
+    } finally {
+      setSwitchingScene(false);
+    }
+  }
+
+  function startNewScene() {
+    const nextIndex = (data?.scenes.reduce((max, s) => Math.max(max, s.index), -1) ?? -1) + 1;
+    void switchToScene(nextIndex);
+  }
+
+  // Two-click confirm (arm, then confirm) rather than a native browser dialog — irreversibly
+  // deletes this scene and every scene after it, then reloads on the last surviving one.
+  async function resetToScene(index: number) {
+    if (confirmingResetIndex !== index) {
+      setConfirmingResetIndex(index);
+      return;
+    }
+    setResettingScene(true);
+    try {
+      const res = await fetch(`/api/campaigns/${campaignId}/scenes/reset`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fromIndex: index }),
+      });
+      if (res.ok) window.location.reload();
+    } finally {
+      setResettingScene(false);
+      setConfirmingResetIndex(null);
     }
   }
 
@@ -74,20 +169,83 @@ export function SessionLogPanel({ campaignId, open, onClose, data, onDataChange 
           <p className="mt-6 font-sans text-sm text-ink-faint">Loading…</p>
         ) : (
           <div className="mt-6 flex flex-col gap-8">
+            {pendingDraft && (
+              <Section title="Next scene ready for review">
+                <div className="border-t border-line py-2.5 font-sans text-sm first:border-t-0">
+                  {pendingDraft.purpose && <p className="text-ink-soft">{pendingDraft.purpose}</p>}
+                  {pendingDraft.actors.length > 0 && (
+                    <p className="mt-1.5 text-xs text-ink-faint">
+                      Who&rsquo;s there:{" "}
+                      {pendingDraft.actors.map((a) => `${a.name} (${a.status})`).join(", ")}
+                    </p>
+                  )}
+                  {pendingDraft.props.length > 0 && (
+                    <p className="mt-1 text-xs text-ink-faint">
+                      Where things are: {pendingDraft.props.map((p) => `${p.name} — ${p.where}`).join("; ")}
+                    </p>
+                  )}
+                  {pendingDraft.openThreads.length > 0 && (
+                    <p className="mt-1 text-xs text-ink-faint">
+                      Open threads: {pendingDraft.openThreads.map((t) => t.question).join("; ")}
+                    </p>
+                  )}
+                  <div className="mt-1.5 flex flex-wrap gap-3">
+                    <button
+                      type="button"
+                      disabled={draftBusy !== null}
+                      onClick={acceptSceneDraft}
+                      className="font-sans text-xs uppercase tracking-wide text-brass hover:underline disabled:opacity-50"
+                    >
+                      Open this scene
+                    </button>
+                    <button
+                      type="button"
+                      disabled={draftBusy !== null}
+                      onClick={regenerateSceneDraft}
+                      className="font-sans text-xs uppercase tracking-wide text-ink-faint hover:underline disabled:opacity-50"
+                    >
+                      Try again
+                    </button>
+                    <button
+                      type="button"
+                      disabled={draftBusy !== null}
+                      onClick={discardSceneDraft}
+                      className="font-sans text-xs uppercase tracking-wide text-ink-faint hover:underline disabled:opacity-50"
+                    >
+                      Discard, start blank instead
+                    </button>
+                  </div>
+                </div>
+              </Section>
+            )}
+
             {openFlags.length > 0 && (
               <Section title="Flagged for review">
                 {openFlags.map((flag) => (
                   <div key={flag.id} className="border-t border-line py-2.5 font-sans text-sm first:border-t-0">
                     <span className="mb-0.5 block font-sans text-[0.65rem] uppercase tracking-wide text-accent">
-                      Possible pronoun slip
+                      {flag.kind === "pronoun-mismatch" ? "Possible pronoun slip" : "Possible canon contradiction"}
                     </span>
-                    <p className="text-ink-soft">
-                      &ldquo;{flag.foundWord}&rdquo; near {flag.entityName} (expected {flag.expected}) — &ldquo;…
-                      {flag.snippet}…&rdquo;
-                    </p>
-                    <p className="mt-1 text-xs text-ink-faint">
-                      Best-effort proximity guess, not certain — check the scene before confirming.
-                    </p>
+                    {flag.kind === "pronoun-mismatch" ? (
+                      <>
+                        <p className="text-ink-soft">
+                          &ldquo;{flag.foundWord}&rdquo; near {flag.entityName} (expected {flag.expected}) — &ldquo;…
+                          {flag.snippet}…&rdquo;
+                        </p>
+                        <p className="mt-1 text-xs text-ink-faint">
+                          Best-effort proximity guess, not certain — check the scene before confirming.
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="text-ink-soft">{flag.description}</p>
+                        <p className="mt-1 text-xs text-ink-faint">
+                          Void: &ldquo;{flag.voidedText}&rdquo;
+                          <br />
+                          Canon: &ldquo;{flag.canonicalText}&rdquo;
+                        </p>
+                      </>
+                    )}
                     <div className="mt-1.5 flex gap-3">
                       <button
                         type="button"
@@ -111,14 +269,90 @@ export function SessionLogPanel({ campaignId, open, onClose, data, onDataChange 
               </Section>
             )}
 
-            <Section title="Scenes">
+            <Section
+              title="Scenes"
+              action={
+                <div className="flex items-center gap-3">
+                  <a
+                    href={`/api/campaigns/${campaignId}/transcript`}
+                    download
+                    className="font-sans text-[0.65rem] uppercase tracking-wide text-ink-faint hover:underline"
+                    title="Download the full campaign transcript as plain text"
+                  >
+                    Download all
+                  </a>
+                  <button
+                    type="button"
+                    disabled={switchingScene}
+                    onClick={startNewScene}
+                    className="font-sans text-[0.65rem] uppercase tracking-wide text-brass hover:underline disabled:opacity-50"
+                  >
+                    + New scene
+                  </button>
+                </div>
+              }
+            >
               {data.scenes.length === 0 && <Empty>No scenes yet.</Empty>}
-              {data.scenes.map((scene) => (
-                <Entry key={scene.id} tag={`Scene ${scene.index + 1}`}>
-                  {scene.title} — {scene.extraction}
-                  {!scene.committedAt && " (in progress)"}
-                </Entry>
-              ))}
+              {data.scenes.map((scene) => {
+                const isActive = scene.index === data.activeSceneIndex;
+                return (
+                  <div key={scene.id} className="border-t border-line py-2.5 font-sans text-sm first:border-t-0">
+                    <span className="mb-0.5 flex items-center gap-1.5 font-sans text-[0.65rem] uppercase tracking-wide text-brass">
+                      Scene {scene.index + 1}
+                      {isActive && <span className="rounded-full bg-brass/20 px-1.5 py-0.5 text-ink">resuming here</span>}
+                    </span>
+                    <p className="text-ink-soft">
+                      {scene.title} — {scene.extraction}
+                      {!scene.committedAt && " (in progress)"}
+                    </p>
+                    <div className="mt-1 flex items-center gap-3">
+                      {!isActive && (
+                        <button
+                          type="button"
+                          disabled={switchingScene}
+                          onClick={() => switchToScene(scene.index)}
+                          className="font-sans text-xs uppercase tracking-wide text-ink-faint hover:underline disabled:opacity-50"
+                        >
+                          Resume here
+                        </button>
+                      )}
+                      <a
+                        href={`/api/campaigns/${campaignId}/scenes/${scene.id}/transcript`}
+                        download
+                        className="font-sans text-xs uppercase tracking-wide text-ink-faint hover:underline"
+                      >
+                        Transcript
+                      </a>
+                      <button
+                        type="button"
+                        disabled={resettingScene}
+                        onClick={() => resetToScene(scene.index)}
+                        className="font-sans text-xs uppercase tracking-wide text-accent hover:underline disabled:opacity-50"
+                      >
+                        {confirmingResetIndex === scene.index
+                          ? "Click again to permanently delete this & later"
+                          : "Delete this & later scenes"}
+                      </button>
+                      {confirmingResetIndex === scene.index && (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmingResetIndex(null)}
+                          className="font-sans text-xs uppercase tracking-wide text-ink-faint hover:underline"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                    {confirmingResetIndex === scene.index && (
+                      <p className="mt-1.5 font-sans text-[0.7rem] text-ink-faint">
+                        This only removes the transcript — any entity details these scenes established
+                        stay in the campaign&rsquo;s memory. If the world feels inconsistent afterward,
+                        flag it and it can be fixed by hand.
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
             </Section>
 
             <Section title="Rolls">
@@ -162,10 +396,21 @@ export function SessionLogPanel({ campaignId, open, onClose, data, onDataChange 
   );
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function Section({
+  title,
+  action,
+  children,
+}: {
+  title: string;
+  action?: React.ReactNode;
+  children: React.ReactNode;
+}) {
   return (
     <div>
-      <h3 className="font-sans text-xs uppercase tracking-wide text-ink-faint">{title}</h3>
+      <div className="flex items-center justify-between">
+        <h3 className="font-sans text-xs uppercase tracking-wide text-ink-faint">{title}</h3>
+        {action}
+      </div>
       <div className="mt-2 flex flex-col">{children}</div>
     </div>
   );

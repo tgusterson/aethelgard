@@ -20,6 +20,7 @@ beforeAll(async () => {
     id: "the-hollow-wick",
     name: "The Hollow Wick",
     description: "",
+    styleNotes: "",
     createdAt: nowIso(),
     updatedAt: nowIso(),
     immersiveModeDefault: true,
@@ -76,5 +77,21 @@ describe("executeRollDuality", () => {
     const fear = await store.readFear("the-hollow-wick");
     const fearOutcomeCount = rolls.filter((r) => r.outcome.endsWith("with-fear")).length;
     expect(fear.current).toBe(Math.min(fear.cap, fearOutcomeCount));
+  });
+});
+
+describe("executeEndScene", () => {
+  it("validates and acknowledges, with no store side effects of its own", async () => {
+    const result = tools.executeEndScene({ resolution: "The box was recovered.", nextPurpose: "Return it to Thregar." });
+    expect(result).toEqual({ acknowledged: true });
+  });
+
+  it("defaults nextPurpose to an empty string when omitted", () => {
+    const result = tools.executeEndScene({ resolution: "The box was recovered." });
+    expect(result).toEqual({ acknowledged: true });
+  });
+
+  it("rejects a call with no resolution rather than trusting the model blindly", () => {
+    expect(() => tools.executeEndScene({ nextPurpose: "Return it to Thregar." })).toThrow();
   });
 });

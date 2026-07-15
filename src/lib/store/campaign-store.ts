@@ -63,3 +63,12 @@ export async function updateCampaign(campaignId: string, patch: Partial<Campaign
     return next;
   });
 }
+
+/** Irreversibly removes the campaign's entire directory — entities, scenes, state, everything.
+ *  Callers are responsible for confirming with a human first; this performs no confirmation of
+ *  its own. */
+export async function deleteCampaign(campaignId: string): Promise<void> {
+  await withCampaignLock(campaignId, async () => {
+    await fs.rm(campaignDir(campaignId), { recursive: true, force: true });
+  });
+}

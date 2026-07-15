@@ -37,6 +37,7 @@ describe("GET /api/campaigns/[id]/log", () => {
       id: "the-hollow-wick",
       name: "The Hollow Wick",
       description: "",
+      styleNotes: "",
       createdAt: nowIso(),
       updatedAt: nowIso(),
       immersiveModeDefault: true,
@@ -61,7 +62,14 @@ describe("GET /api/campaigns/[id]/log", () => {
       at: nowIso(),
       sceneId: "scene-0000",
       status: "applied",
-      appliedCounts: { entityUpdates: 1, newEntities: 0, relationshipEntries: 0, clueDeliveries: 0, countdownTicks: 0 },
+      appliedCounts: {
+        entityUpdates: 1,
+        newEntities: 0,
+        relationshipEntries: 0,
+        clueDeliveries: 0,
+        countdownTicks: 0,
+        countdownDeliveries: 0,
+      },
       contradictions: [],
       skipped: [],
     });

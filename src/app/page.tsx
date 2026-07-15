@@ -17,12 +17,11 @@ export default async function Home() {
 
       {campaigns.length === 0 ? (
         <p className="mt-4 text-ink-soft leading-relaxed">
-          Import a campaign with <code className="font-sans text-sm">npm run import</code>, or configure a
-          provider in{" "}
+          Nothing here yet. Configure a provider in{" "}
           <Link href="/settings" className="text-brass hover:underline">
             Settings
           </Link>
-          .
+          , then start your first campaign.
         </p>
       ) : (
         <ul className="mt-6 flex flex-col gap-3">
@@ -36,6 +35,13 @@ export default async function Home() {
           ))}
         </ul>
       )}
+
+      <Link
+        href="/campaign/new"
+        className="mt-8 self-start border border-line px-5 py-2 font-sans text-xs uppercase tracking-wide text-ink hover:border-brass hover:text-brass transition-colors"
+      >
+        + New Campaign
+      </Link>
 
       <Link href="/settings" className="mt-10 font-sans text-xs uppercase tracking-wide text-ink-faint hover:text-brass">
         Settings →

@@ -18,3 +18,13 @@ export function nowIso(): IsoTimestamp {
 export function generateId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
+
+/** Converts arbitrary user-typed text (a campaign or entity name) into an idSchema-safe slug. */
+export function slugify(text: string): string {
+  const slug = text
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/(^-|-$)/g, "");
+  return slug || "untitled";
+}

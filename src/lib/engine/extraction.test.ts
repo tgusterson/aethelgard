@@ -59,6 +59,7 @@ async function setUpCampaign(id: string) {
     id,
     name: "Test Campaign",
     description: "",
+    styleNotes: "",
     createdAt: nowIso(),
     updatedAt: nowIso(),
     immersiveModeDefault: true,
@@ -141,7 +142,14 @@ describe("runExtraction", () => {
         { entityId: "faelen", secretId: "secret-vow", clueId: "clue-does-not-exist", status: "delivered-seen" },
       ],
       countdownTicks: [{ entityId: "faelen", secretId: "secret-vow" }, { entityId: "faelen", secretId: "unknown-secret" }],
-      contradictions: [{ description: "Faelen seems unusually forthcoming for someone hiding a vow.", relatedEntityId: "faelen" }],
+      contradictions: [
+        {
+          description: "Faelen seems unusually forthcoming for someone hiding a vow.",
+          relatedEntityId: "faelen",
+          voidedText: "Faelen speaks openly about the ward-stones.",
+          canonicalText: "Faelen is hiding a vow and should be guarded discussing ward-stones.",
+        },
+      ],
     });
 
     const { server, baseUrl } = await startMockServer(proposedJson);
@@ -175,10 +183,23 @@ describe("runExtraction", () => {
       relationshipEntries: 1,
       clueDeliveries: 1,
       countdownTicks: 1,
+      countdownDeliveries: 0,
     });
     expect(entry?.contradictions).toHaveLength(1);
     expect(entry?.skipped.some((s) => s.includes("clue-does-not-exist"))).toBe(true);
     expect(entry?.skipped.some((s) => s.includes("unknown-secret"))).toBe(true);
+
+    // The contradiction is also persisted as a reviewable, confirmable flag — never applied
+    // automatically, but no longer a dead end either (see audit-flag-store.ts).
+    const flags = await store.listAuditFlags(campaignId);
+    expect(flags).toHaveLength(1);
+    expect(flags[0]).toMatchObject({
+      kind: "canon-contradiction",
+      entityId: "faelen",
+      voidedText: "Faelen speaks openly about the ward-stones.",
+      canonicalText: "Faelen is hiding a vow and should be guarded discussing ward-stones.",
+      status: "open",
+    });
   });
 
   it("logs invalid-json instead of throwing when the model returns malformed output", async () => {
@@ -250,6 +271,73 @@ describe("runExtraction", () => {
     expect(curator).toBeUndefined();
   });
 
+  // The fix for a dead mechanic: a countdown's `effectOnZero` had never been rendered into any
+  // prompt in the app's history, so an authored payoff (the pendant's Toll) sat in the file
+  // unfired even after the countdown actually reached zero. This confirms the other half of the
+  // fix — extraction records that the cost was actually narrated, distinct from the tick that
+  // brought it to zero in the first place.
+  it("marks a triggered countdown delivered once the scene text actually narrates the cost", async () => {
+    const campaignId = "extraction-countdown-delivery";
+    await setUpCampaign(campaignId);
+    await store.addHiddenSecret(campaignId, {
+      id: "secret-toll",
+      entityId: "faelen",
+      text: "The pendant demands its first Toll.",
+      plantedAt: nowIso(),
+      revealed: false,
+      countdown: {
+        id: "cd-toll",
+        label: "the pendant's first Toll",
+        startValue: 3,
+        current: 0,
+        tickTrigger: "leaning on the luck at a critical moment",
+        effectOnZero: "a scar, a lost memory, a streak of premature grey hair",
+        triggered: true,
+      },
+      clues: [],
+    });
+
+    const proposedJson = JSON.stringify({
+      countdownDeliveries: [{ entityId: "faelen", secretId: "secret-toll" }],
+    });
+    const { server, baseUrl } = await startMockServer(proposedJson);
+    try {
+      await engine.runExtraction(campaignId, "scene-0000", aiConfigFor(baseUrl));
+    } finally {
+      server.close();
+    }
+
+    const hidden = await store.readHiddenSecrets(campaignId, "faelen");
+    const secret = hidden.secrets.find((s) => s.id === "secret-toll");
+    expect(secret?.countdown?.deliveredAt).toBeDefined();
+
+    const log = await store.listExtractionLog(campaignId);
+    expect(log.at(-1)?.appliedCounts?.countdownDeliveries).toBe(1);
+  });
+
+  it("skips a countdownDeliveries proposal for a countdown that hasn't actually reached zero", async () => {
+    const campaignId = "extraction-countdown-not-ready";
+    await setUpCampaign(campaignId);
+
+    // The seeded "cd-vow" countdown (see setUpCampaign) sits at 3/3 — not triggered.
+    const proposedJson = JSON.stringify({
+      countdownDeliveries: [{ entityId: "faelen", secretId: "secret-vow" }],
+    });
+    const { server, baseUrl } = await startMockServer(proposedJson);
+    try {
+      await engine.runExtraction(campaignId, "scene-0000", aiConfigFor(baseUrl));
+    } finally {
+      server.close();
+    }
+
+    const hidden = await store.readHiddenSecrets(campaignId, "faelen");
+    const secret = hidden.secrets.find((s) => s.id === "secret-vow");
+    expect(secret?.countdown?.deliveredAt).toBeUndefined();
+
+    const log = await store.listExtractionLog(campaignId);
+    expect(log.at(-1)?.skipped.some((s) => s.includes("countdownDeliveries"))).toBe(true);
+  });
+
   it("logs failed instead of throwing when the upstream request errors", async () => {
     const campaignId = "extraction-upstream-down";
     await setUpCampaign(campaignId);
@@ -269,6 +357,7 @@ describe("runExtraction", () => {
       id: campaignId,
       name: "Empty",
       description: "",
+      styleNotes: "",
       createdAt: nowIso(),
       updatedAt: nowIso(),
       immersiveModeDefault: true,
@@ -282,5 +371,51 @@ describe("runExtraction", () => {
 
     const log = await store.listExtractionLog(campaignId);
     expect(log).toHaveLength(0);
+  });
+});
+
+describe("buildExtractionContext", () => {
+  it("includes a full entity manifest, not just entities touched this turn, to prevent duplicate proposals", async () => {
+    const campaignId = "extraction-manifest";
+    await setUpCampaign(campaignId);
+
+    // Never mentioned in the seeded scene text — should still appear in the full manifest so the
+    // model can recognize a re-narration of it under a different name isn't a new entity.
+    await store.writeEntity(
+      campaignId,
+      {
+        id: "the-iron-hull",
+        type: "location",
+        name: "The Iron Hull",
+        summary: "A dockside taproom.",
+        tags: [],
+        locked: [],
+        fields: {},
+        competences: [],
+        pinned: false,
+        isPlayer: false,
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      },
+      ""
+    );
+
+    const context = await engine.buildExtractionContext(campaignId, "scene-0000");
+    expect(context?.systemPrompt).toContain("## Full entity manifest");
+    expect(context?.systemPrompt).toContain("the-iron-hull — The Iron Hull (location): A dockside taproom.");
+    expect(context?.systemPrompt).toContain(
+      "check it against the full entity manifest below"
+    );
+  });
+
+  it("teaches the model to route scene-specific deductions to relationshipEntries, never appendToBody", async () => {
+    const campaignId = "extraction-relationship-routing";
+    await setUpCampaign(campaignId);
+
+    const context = await engine.buildExtractionContext(campaignId, "scene-0000");
+    expect(context?.systemPrompt).toContain(
+      "a scene-specific observation, deduction, or exchange belongs, never in `appendToBody`"
+    );
+    expect(context?.systemPrompt).toContain("is NOT for something this character deduced, noticed, or was told");
   });
 });

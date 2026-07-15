@@ -103,6 +103,7 @@ beforeAll(async () => {
     id: "the-hollow-wick",
     name: "The Hollow Wick",
     description: "",
+    styleNotes: "",
     createdAt: nowIso(),
     updatedAt: nowIso(),
     immersiveModeDefault: true,
