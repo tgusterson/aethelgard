@@ -55,7 +55,7 @@ export async function POST(request: Request) {
       const parsed = draftEntityProposalSchema.safeParse(raw);
       if (!parsed.success) continue; // Silently skip anything malformed rather than failing the whole campaign.
       const { body: entityBody, ...rest } = parsed.data;
-      await writeEntity(id, { ...rest, createdAt: now, updatedAt: now }, entityBody);
+      await writeEntity(id, { ...rest, guarded: [], inventory: [], createdAt: now, updatedAt: now }, entityBody);
     }
   }
 

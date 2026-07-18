@@ -35,6 +35,47 @@ export type Competence = z.infer<typeof competenceSchema>;
  */
 export const entityFieldsSchema = z.record(z.string(), z.unknown());
 
+/**
+ * Declares a field in `fields` as narrator-invisible except to named knowers. This exists because
+ * rendering a private fact into "Established canon" and then adding a paragraph asking the model
+ * not to use it does not work — observed live, the model complied by inventing off-screen
+ * provenance ("my men found the carcass") and reciting the fact anyway. It didn't disobey; it
+ * manufactured permission. The fix is the same one that already holds for hidden secrets: a fact
+ * the narrator must not reveal is a fact the narrator does not see. `knownBy` holds entity ids or
+ * display names of characters who know the fact; retrieval renders the field only when one of them
+ * is present on the active scene's roster (see retrieval.ts). An empty `knownBy` means the fact
+ * never renders until the player edits the file — that's intended, not a bug to fix.
+ */
+export const guardedFieldSchema = z.object({
+  /** Must name a key in `fields`. Silently ignored if it doesn't (e.g. a stale entry after a
+   *  field was renamed) — this is metadata about rendering, not a contract worth failing loudly on. */
+  field: z.string(),
+  knownBy: z.array(z.string()).default([]),
+});
+export type GuardedField = z.infer<typeof guardedFieldSchema>;
+
+/**
+ * A notable, durable possession — the structured record `guardAppearanceField`'s sibling
+ * mechanisms (alias, appearance) already prove works for canon that must survive scene
+ * boundaries. Distinct from `SceneState.props` (scene.ts): that list is a disposable, per-scene
+ * cache of "objects whose location matters right now" and is wiped on every new scene by design
+ * (see scene-state.ts's module doc on why derived state is never carried forward) — it was never
+ * meant to be where "does the player still have this" lives. `fields.gear`/`fields.equipment`
+ * stays for loose, worn/wielded flavor text; this is for anything worth tracking as a discrete
+ * item across the whole campaign, especially anything that is (or could become) its own item
+ * entity. Grown only via `applyInventoryChange` (store/entity-store.ts), from extraction's
+ * `inventoryChanges` proposals — never a raw `fields` patch, so an item can't be silently dropped
+ * by a patch that merely forgot to re-list it.
+ */
+export const inventoryItemSchema = z.object({
+  /** Set when the item is tracked in canon as its own entity; omitted for incidental loot. */
+  entityId: idSchema.optional(),
+  /** The name narration actually uses — "the Mourning Blade", "a coil of rope". */
+  name: z.string().min(1),
+  note: z.string().default(""),
+});
+export type InventoryItem = z.infer<typeof inventoryItemSchema>;
+
 export const entitySchema = z.object({
   id: idSchema,
   type: entityTypeSchema,
@@ -42,6 +83,17 @@ export const entitySchema = z.object({
   name: z.string().min(1),
   /** One-line summary shown in the manifest for entities not in the active retrieval window. */
   summary: z.string().min(1),
+  /**
+   * A short, physically-observable impression — bearing, obvious gear, scars, manner — the kind
+   * of thing a total stranger could plausibly notice at a glance. Deliberately separate from
+   * `summary` (identity, history, reputation, employment), which a stranger has no way to already
+   * know. Only the player character's is currently treated specially by retrieval (see
+   * retrieval.ts): the player is the one entity forced into every scene's context regardless of
+   * presence, so it's the one place "who is this, really" would otherwise leak to a stranger on
+   * page one — observed live as an NPC calling the player "a sellsword" on first meeting, read
+   * straight off `summary` with nothing marking the rest of it private.
+   */
+  surface: z.string().default(""),
   tags: z.array(z.string()).default([]),
   /**
    * Keys within `fields` that are locked-verbatim: once set, extraction must
@@ -49,7 +101,14 @@ export const entitySchema = z.object({
    * explicit, human-initiated edit (see store/entity-store.ts mergeEntityUpdate).
    */
   locked: z.array(z.string()).default([]),
+  /** Access control for fields that must not render to the narrator by default — see
+   *  `guardedFieldSchema`. Orthogonal to `locked`: locking protects a rendered fact from being
+   *  rewritten, guarding decides whether it renders at all. A field can be neither, either, or both. */
+  guarded: z.array(guardedFieldSchema).default([]),
   fields: entityFieldsSchema.default({}),
+  /** Durable possessions — see `inventoryItemSchema`'s doc for why this is separate from
+   *  `fields.gear` and from scene-state's `props`. */
+  inventory: z.array(inventoryItemSchema).default([]),
   competences: z.array(competenceSchema).default([]),
   /** Always full-text in retrieval, regardless of the recent-scene window. */
   pinned: z.boolean().default(false),

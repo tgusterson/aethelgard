@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { nowIso } from "@/lib/schema";
@@ -74,6 +74,9 @@ describe("entity-store: locked fields", () => {
         summary: "A structural mage who thinks in load paths and stress fractures.",
         tags: ["companion"],
         locked: ["canonicalDescription"],
+        guarded: [],
+        inventory: [],
+        surface: "",
         fields: {
           canonicalDescription:
             "Tall, sharp-shouldered, a scar through one eyebrow that makes her look permanently skeptical.",
@@ -158,6 +161,9 @@ describe("entity-store: locked fields", () => {
         summary: "A blade for hire.",
         tags: [],
         locked: [],
+        guarded: [],
+        inventory: [],
+        surface: "",
         fields: {},
         competences: [],
         pinned: false,
@@ -169,6 +175,194 @@ describe("entity-store: locked fields", () => {
     );
     const entities = await store.listEntities(campaignId);
     expect(entities.map((e) => e.name)).toEqual(["Aldric", "Faelen"]);
+  });
+});
+
+describe("entity-store: applyInventoryChange", () => {
+  const campaignId = "inventory-test-campaign";
+
+  async function seedEntity() {
+    await store.writeEntity(
+      campaignId,
+      {
+        id: "faelen",
+        type: "character",
+        name: "Faelen",
+        summary: "A structural mage.",
+        tags: [],
+        locked: [],
+        guarded: [],
+        inventory: [],
+        surface: "",
+        fields: {},
+        competences: [],
+        pinned: false,
+        isPlayer: false,
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      },
+      ""
+    );
+  }
+
+  it("gains a new item", async () => {
+    await seedEntity();
+    const updated = await store.applyInventoryChange(campaignId, "faelen", { name: "a coil of rope" }, "gained");
+    expect(updated?.inventory).toEqual([{ name: "a coil of rope", note: "" }]);
+  });
+
+  it("is a no-op when the same item (by normalized name) is gained twice", async () => {
+    const updated = await store.applyInventoryChange(campaignId, "faelen", { name: "A Coil of Rope" }, "gained");
+    expect(updated?.inventory).toHaveLength(1);
+  });
+
+  it("loses an item, matched case/punctuation-insensitively", async () => {
+    const updated = await store.applyInventoryChange(campaignId, "faelen", { name: "a coil of rope" }, "lost");
+    expect(updated?.inventory).toEqual([]);
+  });
+
+  it("is a no-op when losing an item that was never held", async () => {
+    const updated = await store.applyInventoryChange(campaignId, "faelen", { name: "a lantern" }, "lost");
+    expect(updated?.inventory).toEqual([]);
+  });
+
+  it("matches by entityId even when the name form differs", async () => {
+    await store.applyInventoryChange(campaignId, "faelen", { entityId: "mourning-blade", name: "The Mourning Blade" }, "gained");
+    const updated = await store.applyInventoryChange(
+      campaignId,
+      "faelen",
+      { entityId: "mourning-blade", name: "a strange, quiet sword" },
+      "lost"
+    );
+    expect(updated?.inventory).toEqual([]);
+  });
+
+  it("returns undefined for an unknown entity", async () => {
+    const updated = await store.applyInventoryChange(campaignId, "nobody", { name: "a coil of rope" }, "gained");
+    expect(updated).toBeUndefined();
+  });
+});
+
+describe("entity-store: addKnownBy", () => {
+  const campaignId = "known-by-test-campaign";
+
+  it("adds a knower to a guarded field", async () => {
+    await store.writeEntity(
+      campaignId,
+      {
+        id: "faelen",
+        type: "character",
+        name: "Faelen",
+        summary: "A structural mage.",
+        tags: [],
+        locked: [],
+        guarded: [{ field: "employer", knownBy: [] }],
+        inventory: [],
+        surface: "",
+        fields: { employer: "the Sunspire Vanguard" },
+        competences: [],
+        pinned: false,
+        isPlayer: false,
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      },
+      ""
+    );
+
+    const updated = await store.addKnownBy(campaignId, "faelen", "employer", "avena");
+    expect(updated?.guarded).toEqual([{ field: "employer", knownBy: ["avena"] }]);
+  });
+
+  it("is a no-op when the knower is already present, case-insensitively", async () => {
+    const updated = await store.addKnownBy(campaignId, "faelen", "employer", "Avena");
+    expect(updated?.guarded).toEqual([{ field: "employer", knownBy: ["avena"] }]);
+  });
+
+  it("returns undefined when the field isn't guarded at all", async () => {
+    const updated = await store.addKnownBy(campaignId, "faelen", "mood", "avena");
+    expect(updated).toBeUndefined();
+  });
+
+  it("returns undefined for an unknown entity", async () => {
+    const updated = await store.addKnownBy(campaignId, "nobody", "employer", "avena");
+    expect(updated).toBeUndefined();
+  });
+});
+
+describe("entity-store: deleteEntity", () => {
+  const campaignId = "the-hollow-wick-delete";
+
+  it("removes the entity file and its per-entity relationship log and hidden secrets", async () => {
+    await store.createCampaign({
+      id: campaignId,
+      name: "Delete Test",
+      description: "",
+      styleNotes: "",
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+      immersiveModeDefault: true,
+      recentSceneWindow: 3,
+      activeSceneIndex: 0,
+    });
+
+    await store.writeEntity(
+      campaignId,
+      {
+        id: "unknown-woman",
+        type: "character",
+        name: "The Woman in the Doorway",
+        summary: "A sharp-featured, poised noblewoman.",
+        tags: [],
+        locked: [],
+        guarded: [],
+        inventory: [],
+        surface: "",
+        fields: {},
+        competences: [],
+        pinned: false,
+        isPlayer: false,
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      },
+      ""
+    );
+    await store.appendRelationshipEntry(campaignId, "unknown-woman", {
+      id: "rel-1",
+      at: nowIso(),
+      note: "Watched from the doorway.",
+      tags: [],
+      sceneId: "scene-0000",
+    });
+    await store.addHiddenSecret(campaignId, {
+      id: "secret-1",
+      entityId: "unknown-woman",
+      text: "She's actually a Sol-Valen.",
+      plantedAt: nowIso(),
+      revealed: false,
+      clues: [],
+    });
+
+    // Confirm all three files genuinely exist before deleting, so the assertions below prove
+    // removal rather than merely "never existed." `store.entityPath` etc. (re-exported from
+    // paths.ts via the barrel — see index.ts) rather than a separate static import: this file's
+    // isolation depends on `AETHELGARD_CAMPAIGNS_ROOT` being set before `paths.ts` is ever
+    // evaluated, and a top-level `import ... from "./paths"` would evaluate it at module-load
+    // time, before `beforeAll` runs — freezing CAMPAIGNS_ROOT to the real project directory
+    // instead of the temp one (a live bug this comment now guards against repeating).
+    await expect(access(store.entityPath(campaignId, "unknown-woman"))).resolves.toBeUndefined();
+    await expect(access(store.relationshipPath(campaignId, "unknown-woman"))).resolves.toBeUndefined();
+    await expect(access(store.hiddenPath(campaignId, "unknown-woman"))).resolves.toBeUndefined();
+
+    await store.deleteEntity(campaignId, "unknown-woman");
+
+    expect(await store.readEntity(campaignId, "unknown-woman")).toBeUndefined();
+    await expect(access(store.entityPath(campaignId, "unknown-woman"))).rejects.toThrow();
+    await expect(access(store.relationshipPath(campaignId, "unknown-woman"))).rejects.toThrow();
+    await expect(access(store.hiddenPath(campaignId, "unknown-woman"))).rejects.toThrow();
+  });
+
+  it("is a no-op when the entity does not exist", async () => {
+    await expect(store.deleteEntity(campaignId, "nobody-here")).resolves.toBeUndefined();
   });
 });
 
@@ -186,10 +380,12 @@ describe("scene-store", () => {
     await store.appendTurn(campaignId, "scene-0001", {
       role: "gm",
       text: "The stair gives out onto a landing no wider than a coffin lid.",
+      ooc: false,
     });
     await store.appendTurn(campaignId, "scene-0001", {
       role: "player",
       text: "I ask Faelen if she recognizes the handwriting.",
+      ooc: false,
     });
 
     const scene = await store.readScene(campaignId, "scene-0001");
@@ -205,7 +401,17 @@ describe("scene-store", () => {
     const afterExtraction = await store.setExtractionStatus(campaignId, "scene-0001", "complete");
     expect(afterExtraction.meta.extraction).toBe("complete");
 
-    expect(scene?.meta.state).toEqual({ purpose: "", actors: [], props: [], openThreads: [], events: [], previously: "" });
+    expect(scene?.meta.state).toEqual({
+      purpose: "",
+      location: "",
+      time: "",
+      tone: "",
+      actors: [],
+      props: [],
+      openThreads: [],
+      events: [],
+      previously: "",
+    });
 
     const withPurpose = await store.updateSceneState(campaignId, "scene-0001", () => ({
       purpose: "Find out who Faelen is hiding from.",
@@ -239,6 +445,31 @@ describe("scene-store", () => {
     });
     const scenes = await store.listScenes(campaignId);
     expect(scenes.map((s) => s.index)).toEqual([0, 1]);
+  });
+
+  // A scene's transcript is stored as plain `## GM` / `## Player` markdown, not structured YAML
+  // (see the architecture brief: it's meant to be readable and hand-editable in Obsidian) — so a
+  // turn field beyond `role`/`text` only survives a real write-then-read round trip if the
+  // serializer actually encodes it somewhere in that text. Caught live: `ooc` initially rode on
+  // nothing, so every OOC turn silently came back `ooc: false` the moment it was read from disk.
+  it("round-trips an OOC player turn's flag through the on-disk transcript format", async () => {
+    await store.createScene(campaignId, { id: "scene-ooc-roundtrip", index: 2, title: "OOC Roundtrip", startedAt: nowIso() });
+    await store.appendTurn(campaignId, "scene-ooc-roundtrip", {
+      role: "player",
+      text: "wait, is Faelen still holding the lantern?",
+      ooc: true,
+    });
+    await store.appendTurn(campaignId, "scene-ooc-roundtrip", {
+      role: "gm",
+      text: "She is, the flame guttering low.",
+      ooc: false,
+    });
+
+    const scene = await store.readScene(campaignId, "scene-ooc-roundtrip");
+    expect(scene?.turns).toEqual([
+      { role: "player", text: "wait, is Faelen still holding the lantern?", ooc: true },
+      { role: "gm", text: "She is, the flame guttering low.", ooc: false },
+    ]);
   });
 });
 

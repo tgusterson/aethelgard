@@ -81,6 +81,9 @@ async function setUpCampaign(id: string) {
       summary: "The pragmatic captain of the Oakhalt town guard.",
       tags: [],
       locked: [],
+      guarded: [],
+      inventory: [],
+      surface: "",
       fields: {},
       competences: [],
       pinned: false,
@@ -93,7 +96,7 @@ async function setUpCampaign(id: string) {
 }
 
 describe("generateSceneDraft", () => {
-  // The draft path doesn't go through applySceneStatePatch, so it had no player exclusion at all —
+  // The draft path doesn't go through applyDerivedSceneState, so it had no player exclusion at all —
   // observed live: a drafted scene opened with "Sir Barthan — present — arrived at the guardhouse"
   // on the roster, i.e. the player listed among the people they were about to walk in and meet.
   it("never seeds the player onto the roster, whichever form the model names them by", async () => {
@@ -106,8 +109,11 @@ describe("generateSceneDraft", () => {
         type: "character",
         name: "Sir Barthan",
         summary: "A hedge knight.",
+        surface: "",
         tags: [],
         locked: [],
+        guarded: [],
+        inventory: [],
         fields: {},
         competences: [],
         pinned: false,
@@ -148,6 +154,7 @@ describe("generateSceneDraft", () => {
     await store.appendTurn(campaignId, "scene-0000", {
       role: "gm",
       text: "Dawn breaks. The rain finally stops. A key sits on a rock, waiting.",
+      ooc: false,
     });
 
     const proposedJson = JSON.stringify({
@@ -200,10 +207,12 @@ describe("generateSceneDraft", () => {
     await store.appendTurn(campaignId, "scene-0000", {
       role: "gm",
       text: "The streambed is dry. On a flat rock, half-hidden by moss, an iron key sits placed deliberately.",
+      ooc: false,
     });
     await store.updateSceneState(campaignId, "scene-0000", () => ({
       previously: "You took Thregar's contract and lost the lockbox in the North Woods.",
       events: ["You found a deliberately-placed iron key at the dry streambed."],
+      purpose: "Recover the lockbox and learn who has it.",
     }));
 
     const campaign = await store.readCampaign(campaignId);
@@ -223,11 +232,16 @@ describe("generateSceneDraft", () => {
     }
 
     if (!outcome.ok) throw new Error(outcome.error);
-    // All three inputs reached the compaction pass.
+    // All four inputs reached the compaction pass.
     expect(capturedSystemPrompt).toContain("The recap as it stood BEFORE the scene below");
     expect(capturedSystemPrompt).toContain("You took Thregar's contract and lost the lockbox");
     expect(capturedSystemPrompt).toContain("Settled beats of the scene below");
     expect(capturedSystemPrompt).toContain("deliberately-placed iron key");
+    // Mismatch fix from the structured-state review: the compaction pass now knows what the
+    // ending scene was FOR, not just its raw transcript — without this it had to guess whether
+    // the purpose was resolved, failed, or abandoned.
+    expect(capturedSystemPrompt).toContain("What the scene that just ended was FOR");
+    expect(capturedSystemPrompt).toContain("Recover the lockbox and learn who has it.");
     // And the rewritten recap comes back out, replacing rather than accumulating.
     expect(outcome.result.draft.previously).toBe(rewritten);
     // `events` never crosses the boundary — it's folded into the recap and starts empty, or the log
@@ -283,6 +297,7 @@ describe("generateOpeningSceneDraft", () => {
         type: "character" as const,
         name: "Captain Vane",
         summary: "The pragmatic captain of the guard.",
+        surface: "",
         tags: [],
         fields: {},
         locked: [],
@@ -296,6 +311,7 @@ describe("generateOpeningSceneDraft", () => {
         type: "character" as const,
         name: "Sir Barthan",
         summary: "A hedge knight.",
+        surface: "",
         tags: [],
         fields: {},
         locked: [],
@@ -332,6 +348,27 @@ describe("generateOpeningSceneDraft", () => {
     expect(capturedSystemPrompt).toContain("captain-vane — Captain Vane (character)");
     expect(capturedSystemPrompt).toContain("very first scene of the campaign");
     expect(capturedSystemPrompt).toContain("A grim border town cold war.");
+  });
+
+  // Backs the "Regenerate" button on the campaign-review page's opening-scene editor — a scoped
+  // instruction, same idea as campaign-draft.ts's refine targets, just threaded through the
+  // existing prompt-builder instead of a new one.
+  it("threads an optional author instruction into the prompt", async () => {
+    const proposedJson = JSON.stringify({ purpose: "", actors: [], props: [], openThreads: [] });
+    const { server, baseUrl } = await startMockServer(proposedJson);
+    try {
+      await engine.generateOpeningSceneDraft(
+        aiConfigFor(baseUrl),
+        "The Long Silence",
+        "A grim border town cold war.",
+        [],
+        "Open with the player already under arrest."
+      );
+    } finally {
+      server.close();
+    }
+
+    expect(capturedSystemPrompt).toContain("Open with the player already under arrest.");
   });
 
   it("returns an error rather than throwing when the model returns malformed JSON", async () => {

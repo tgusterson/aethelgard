@@ -33,6 +33,30 @@ export const sceneActorSchema = z.object({
   status: z.string().min(1),
   /** Coarse position relative to the player: "twenty feet up a pine, twenty paces south-west". */
   where: z.string().default(""),
+  /**
+   * Set once, at first observation, and immutable after that — see `mergeByIdentity`'s
+   * `immutableKeys` in scene-state.ts. This exists because the model doesn't recall its own prior
+   * description of a walk-on character, it re-generates one from genre priors: live play had an
+   * unnamed gate guard established as a man ("The human taps his quill. 'Well?'"), then
+   * re-introduced one reply later as "a woman, weather-lined, hand resting on a spear shaft" —
+   * pronoun flipped, clipboard become a spear. Omitted (never guessed) when the narration hasn't
+   * made it clear yet; once set, no later patch can change it, only the human editing the file.
+   */
+  pronouns: z.enum(["he", "she", "they"]).optional(),
+  /**
+   * The other half of the same live incident: the guard didn't just change sex, the whole physical
+   * read changed with it — "middle-aged man with a clipboard" became "weather-lined woman with a
+   * spear" in one reply. `pronouns` alone doesn't touch that; build, age, and notable gear have no
+   * closed vocabulary the way "he/she/they" does, so there's no deterministic way to *detect* a
+   * contradiction here the way the coherence gate does for pronouns (see coherence-gate.ts's
+   * top-of-file note on the free-text checker this codebase already tried and deleted for a
+   * 12-of-13 false-positive rate — an open-vocabulary appearance check would be that checker
+   * again). The fix here is prevention only: same first-observation-wins immutability as
+   * `pronouns`, rendered back on the roster every turn, so there's nothing left for the model to
+   * improvise. A short phrase, not a paragraph — "a weather-lined woman with a spear", not a full
+   * character sheet. Omitted when the narration hasn't established anything distinctive yet.
+   */
+  description: z.string().optional(),
 });
 export type SceneActor = z.infer<typeof sceneActorSchema>;
 
@@ -64,6 +88,38 @@ export type SceneThread = z.infer<typeof sceneThreadSchema>;
 export const sceneStateSchema = z.object({
   /** What this scene is for. The GM calls the end_scene tool when this resolves. */
   purpose: z.string().default(""),
+  /**
+   * Where the scene is currently set — a short phrase ("Seraphine's townhouse, Upper City"), not a
+   * paragraph. `actors`/`props` answer "who and where, relative to the scene"; this is the one
+   * "where" that was never itself a tracked fact — the scene's own physical setting, left entirely
+   * to the model's memory of its own prose to reconstruct every turn. Live bug this exists for: an
+   * entire prior scene established a townhouse as Upper-City-adjacent (reaching it required crossing
+   * a guarded gate, and "go back to Low-Town" was explicitly offered as a return trip) — then the
+   * very next reply stepped straight out its door into "Low-Town... barely stirring", zero travel
+   * narrated. The location silently teleported because nothing pinned it down as an explicit,
+   * current fact to check against. Same fix as `SceneActor.description`: an open-vocabulary fact
+   * with no deterministic way to catch a violation after it happens, so the fix is prevention —
+   * re-derive it fresh every turn (see scene-state.ts), render it back every turn, leave nothing for
+   * the model to reconstruct from memory of its own prior narration.
+   */
+  location: z.string().default(""),
+  /**
+   * The in-fiction time — a short phrase ("midmorning, the day after the ambush", "the same
+   * night"), not a timestamp. Re-derived every turn exactly like `location`, for the same reason:
+   * without a tracked anchor, whether a scene continues moments later or days later depends
+   * entirely on the model correctly recalling and restating its own prior narration in
+   * unstructured prose — the same failure shape `location` was built to close, just on the time
+   * axis instead of the spatial one. See scene-state.ts's derivation rule and its
+   * empty-falls-back-to-current ratchet in `applyDerivedSceneState`.
+   */
+  time: z.string().default(""),
+  /**
+   * The scene's current emotional/sensory register — a short phrase ("tense, quiet dread", "warm,
+   * comic banter"). Softer than `location`/`time`: mood legitimately shifts scene to scene and
+   * even within one, so this is an informational anchor against unmotivated whiplash, not a
+   * "never contradict" guarantee the way `location` and `events` are.
+   */
+  tone: z.string().default(""),
   actors: z.array(sceneActorSchema).default([]),
   props: z.array(scenePropSchema).default([]),
   openThreads: z.array(sceneThreadSchema).default([]),
@@ -108,7 +164,17 @@ export const sceneMetaSchema = z.object({
   // existing campaign would throw on load instead of just getting an empty scene state. Spelled
   // out explicitly (not `sceneStateSchema.default({})`) so every existing scene gets the real
   // fully-shaped empty state, not a bare `{}` that downstream code would need to special-case.
-  state: sceneStateSchema.default({ purpose: "", actors: [], props: [], openThreads: [], events: [], previously: "" }),
+  state: sceneStateSchema.default({
+    purpose: "",
+    location: "",
+    time: "",
+    tone: "",
+    actors: [],
+    props: [],
+    openThreads: [],
+    events: [],
+    previously: "",
+  }),
 });
 export type SceneMeta = z.infer<typeof sceneMetaSchema>;
 
@@ -118,6 +184,16 @@ export type TurnRole = z.infer<typeof turnRoleSchema>;
 export const turnSchema = z.object({
   role: turnRoleSchema,
   text: z.string().min(1),
+  /**
+   * True for a player message that starts with `//` or `ooc:` — the player talking to the GM,
+   * not acting in-fiction. The old fix was a prompt rule ("never audit the player's lines") and
+   * it failed live: an OOC complaint got read as ordinary player text, flowed into extraction, and
+   * was written into canon as a world-fact. This flag is the structural fix — the turns route
+   * strips the prefix and sets this before the turn ever reaches a prompt, so extraction and
+   * scene-state can exclude it outright (see extraction.ts, scene-state.ts) instead of being asked
+   * not to misread it.
+   */
+  ooc: z.boolean().default(false),
 });
 export type Turn = z.infer<typeof turnSchema>;
 

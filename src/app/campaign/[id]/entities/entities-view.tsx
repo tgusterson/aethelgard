@@ -12,34 +12,50 @@ interface EntitiesViewProps {
 const ENTITY_TYPES: EntityType[] = ["character", "item", "location", "faction", "concept"];
 const LANES: CompetenceLane[] = ["in-lane", "adjacent", "out-of-lane"];
 
+/** Mirrors settings-view.tsx's campaign-delete pattern: a two-click inline confirm, not a native
+ *  `confirm()` dialog — this app has exactly one "danger zone" UX and it isn't a browser alert. */
+type DeleteStatus = "idle" | "confirming" | "deleting" | "error";
+
 interface FieldRow {
   key: string;
   value: string;
   locked: boolean;
 }
 
+/** Form-local shape, not `InventoryItem` directly — `entityId` needs to be a controlled empty
+ *  string while editing, not `undefined`, and is only trimmed back down to "absent" on save. */
+interface InventoryRow {
+  entityId: string;
+  name: string;
+  note: string;
+}
+
 interface FormState {
   name: string;
   type: EntityType;
   summary: string;
+  surface: string;
   tags: string;
   pinned: boolean;
   isPlayer: boolean;
   body: string;
   fields: FieldRow[];
   competences: Competence[];
+  inventory: InventoryRow[];
 }
 
 const EMPTY_FORM: FormState = {
   name: "",
   type: "character",
   summary: "",
+  surface: "",
   tags: "",
   pinned: false,
   isPlayer: false,
   body: "",
   fields: [],
   competences: [],
+  inventory: [],
 };
 
 function entityToForm(entity: Entity, body: string): FormState {
@@ -48,6 +64,7 @@ function entityToForm(entity: Entity, body: string): FormState {
     name: entity.name,
     type: entity.type,
     summary: entity.summary,
+    surface: entity.surface,
     tags: entity.tags.join(", "),
     pinned: entity.pinned,
     isPlayer: entity.isPlayer,
@@ -58,6 +75,7 @@ function entityToForm(entity: Entity, body: string): FormState {
       locked: lockedSet.has(key),
     })),
     competences: entity.competences,
+    inventory: entity.inventory.map((i) => ({ entityId: i.entityId ?? "", name: i.name, note: i.note })),
   };
 }
 
@@ -67,6 +85,8 @@ export function EntitiesView({ campaignId, campaignName }: EntitiesViewProps) {
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [loadingForm, setLoadingForm] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [deleteStatus, setDeleteStatus] = useState<DeleteStatus>("idle");
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   async function refresh() {
@@ -88,6 +108,8 @@ export function EntitiesView({ campaignId, campaignName }: EntitiesViewProps) {
     setSelectedId(id);
     setLoadingForm(true);
     setError(null);
+    setDeleteStatus("idle");
+    setDeleteError(null);
     const res = await fetch(`/api/campaigns/${campaignId}/entities/${id}`);
     if (res.ok) {
       const data = await res.json();
@@ -100,6 +122,8 @@ export function EntitiesView({ campaignId, campaignName }: EntitiesViewProps) {
     setSelectedId("new");
     setForm(EMPTY_FORM);
     setError(null);
+    setDeleteStatus("idle");
+    setDeleteError(null);
   }
 
   async function handleSave(e: React.FormEvent) {
@@ -119,6 +143,7 @@ export function EntitiesView({ campaignId, campaignName }: EntitiesViewProps) {
       name: form.name.trim(),
       type: form.type,
       summary: form.summary.trim(),
+      surface: form.surface.trim(),
       tags: form.tags.split(",").map((t) => t.trim()).filter(Boolean),
       pinned: form.pinned,
       isPlayer: form.isPlayer,
@@ -126,6 +151,9 @@ export function EntitiesView({ campaignId, campaignName }: EntitiesViewProps) {
       fields,
       locked,
       competences: form.competences.filter((c) => c.domain.trim() && c.grounding.trim()),
+      inventory: form.inventory
+        .filter((i) => i.name.trim())
+        .map((i) => ({ ...(i.entityId.trim() ? { entityId: i.entityId.trim() } : {}), name: i.name.trim(), note: i.note.trim() })),
     };
 
     const isNew = selectedId === "new";
@@ -149,11 +177,40 @@ export function EntitiesView({ campaignId, campaignName }: EntitiesViewProps) {
     setSaving(false);
   }
 
+  // Same two-click inline confirm as settings-view.tsx's campaign delete — first click arms it,
+  // second click (while still "confirming") actually deletes. No undo past that point (see
+  // entity-store.ts's deleteEntity).
+  async function handleDelete() {
+    if (selectedId === null || selectedId === "new") return;
+    if (deleteStatus !== "confirming") {
+      setDeleteStatus("confirming");
+      return;
+    }
+    setDeleteStatus("deleting");
+    setDeleteError(null);
+    const res = await fetch(`/api/campaigns/${campaignId}/entities/${selectedId}`, { method: "DELETE" });
+    if (res.ok) {
+      setSelectedId(null);
+      setForm(EMPTY_FORM);
+      setDeleteStatus("idle");
+      await refresh();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      setDeleteStatus("error");
+      setDeleteError(data.error ?? "Could not delete.");
+    }
+  }
+
   const grouped = entities
     ? ENTITY_TYPES.map((type) => ({ type, items: entities.filter((e) => e.type === type) })).filter(
         (g) => g.items.length > 0
       )
     : [];
+
+  // Every key already in use across the whole cast, surfaced as suggestions so a user reaching
+  // for "distinguishing feature" notices "appearance" already exists instead of splitting the
+  // same fact across two field names.
+  const knownFieldKeys = Array.from(new Set((entities ?? []).flatMap((e) => Object.keys(e.fields)))).sort();
 
   return (
     <main className="mx-auto flex w-full max-w-[100ch] flex-1 flex-col px-6 py-10">
@@ -221,6 +278,11 @@ export function EntitiesView({ campaignId, campaignName }: EntitiesViewProps) {
               saving={saving}
               error={error}
               isNew={selectedId === "new"}
+              knownFieldKeys={knownFieldKeys}
+              onDelete={selectedId === "new" ? undefined : handleDelete}
+              deleteStatus={deleteStatus}
+              deleteError={deleteError}
+              onCancelDelete={() => setDeleteStatus("idle")}
             />
           ))}
         </div>
@@ -236,6 +298,11 @@ function EntityForm({
   saving,
   error,
   isNew,
+  knownFieldKeys,
+  onDelete,
+  deleteStatus,
+  deleteError,
+  onCancelDelete,
 }: {
   form: FormState;
   setForm: (f: FormState) => void;
@@ -243,6 +310,11 @@ function EntityForm({
   saving: boolean;
   error: string | null;
   isNew: boolean;
+  knownFieldKeys: string[];
+  onDelete?: () => void;
+  deleteStatus?: "idle" | "confirming" | "deleting" | "error";
+  deleteError?: string | null;
+  onCancelDelete?: () => void;
 }) {
   return (
     <form onSubmit={onSubmit} className="flex flex-col gap-6">
@@ -281,6 +353,26 @@ function EntityForm({
         />
       </Field>
 
+      {form.type === "character" && (
+        <Field
+          label="Surface impression"
+          hint={
+            form.isPlayer
+              ? "What a total stranger could plausibly notice at a glance (bearing, obvious gear, manner) — " +
+                "the only part of this sheet the narrator will let a stranger react to on sight. Everything " +
+                "in Summary above is treated as private backstory a stranger has no way to already know."
+              : "Optional — a physically-observable detail, distinct from Summary's backstory."
+          }
+        >
+          <input
+            type="text"
+            value={form.surface}
+            onChange={(e) => setForm({ ...form, surface: e.target.value })}
+            className={inputClass}
+          />
+        </Field>
+      )}
+
       <Field label="Tags" hint="Comma-separated.">
         <input
           type="text"
@@ -298,18 +390,28 @@ function EntityForm({
             onChange={(e) => setForm({ ...form, pinned: e.target.checked })}
             className="h-4 w-4 accent-accent"
           />
-          Pinned (always full context)
+          Always describe in full, not summarized
         </label>
-        <label className="flex items-center gap-2 font-sans text-sm text-ink-soft">
-          <input
-            type="checkbox"
-            checked={form.isPlayer}
-            onChange={(e) => setForm({ ...form, isPlayer: e.target.checked })}
-            className="h-4 w-4 accent-accent"
-          />
-          This is the player character
-        </label>
+        {form.type === "character" && (
+          <label className="flex items-center gap-2 font-sans text-sm text-ink-soft">
+            <input
+              type="checkbox"
+              checked={form.isPlayer}
+              onChange={(e) => setForm({ ...form, isPlayer: e.target.checked })}
+              className="h-4 w-4 accent-accent"
+            />
+            This is the player character
+          </label>
+        )}
       </div>
+      <p className="-mt-4 font-sans text-xs text-ink-faint">
+        {form.type === "character"
+          ? "The player character always gets full detail regardless of this checkbox — reach for it " +
+            "instead for a recurring major NPC you want the narrator to always know in depth, even in " +
+            "scenes where they haven’t been mentioned recently."
+          : "Reach for this for a recurring major faction or location you want the narrator to always " +
+            "know in depth, even when it hasn’t come up recently."}
+      </p>
 
       <Field label="Notes" hint="Freeform prose. Extraction can only append here, never rewrite what's already written.">
         <textarea
@@ -322,11 +424,25 @@ function EntityForm({
 
       <fieldset className="flex min-w-0 flex-col gap-3">
         <legend className="font-sans text-xs uppercase tracking-wide text-ink-faint">Fields</legend>
+        <p className="-mt-1 font-sans text-xs text-ink-faint">
+          Any key name works — nothing enforces a fixed list, so start typing to see keys already used
+          elsewhere in this cast and reuse one instead of splitting the same fact under two names. A few
+          specific names get special treatment in play: <code>appearance</code> fills in once and is then
+          locked forever; <code>alias</code> is read as an active cover identity the narrator must respect;
+          any key containing &ldquo;gear&rdquo;, &ldquo;weapon&rdquo;, or &ldquo;armor&rdquo; gets an extra
+          check against invented equipment. Anything else is just a plain fact with no special behavior.
+        </p>
+        <datalist id="known-field-keys">
+          {knownFieldKeys.map((key) => (
+            <option key={key} value={key} />
+          ))}
+        </datalist>
         {form.fields.map((row, i) => (
           <div key={i} className="flex items-center gap-2">
             <input
               type="text"
               placeholder="key"
+              list="known-field-keys"
               value={row.key}
               onChange={(e) =>
                 setForm({ ...form, fields: form.fields.map((r, j) => (j === i ? { ...r, key: e.target.value } : r)) })
@@ -375,6 +491,54 @@ function EntityForm({
         </button>
       </fieldset>
 
+      <fieldset className="flex min-w-0 flex-col gap-3">
+        <legend className="font-sans text-xs uppercase tracking-wide text-ink-faint">Inventory</legend>
+        <p className="-mt-1 font-sans text-xs text-ink-faint">
+          Durable possessions, tracked separately from scene-local props so they survive a scene
+          change — extraction updates this automatically as things are found, given, or lost in play;
+          edit it here only to correct a mistake. Entity id is optional and only needed to link a held
+          item to its own entity page.
+        </p>
+        {form.inventory.map((row, i) => (
+          <div key={i} className="flex items-center gap-2">
+            <input
+              type="text"
+              placeholder="item name"
+              value={row.name}
+              onChange={(e) =>
+                setForm({ ...form, inventory: form.inventory.map((r, j) => (j === i ? { ...r, name: e.target.value } : r)) })
+              }
+              className={`${inputBase} flex-1`}
+            />
+            <input
+              type="text"
+              placeholder="entity id (optional)"
+              value={row.entityId}
+              onChange={(e) =>
+                setForm({ ...form, inventory: form.inventory.map((r, j) => (j === i ? { ...r, entityId: e.target.value } : r)) })
+              }
+              className={`${inputBase} w-40 flex-none`}
+            />
+            <button
+              type="button"
+              onClick={() => setForm({ ...form, inventory: form.inventory.filter((_, j) => j !== i) })}
+              className="flex-none font-sans text-xs text-ink-faint hover:text-accent"
+              title="Remove"
+            >
+              ✕
+            </button>
+          </div>
+        ))}
+        <button
+          type="button"
+          onClick={() => setForm({ ...form, inventory: [...form.inventory, { entityId: "", name: "", note: "" }] })}
+          className="self-start font-sans text-xs uppercase tracking-wide text-ink-faint hover:text-brass"
+        >
+          + Add item
+        </button>
+      </fieldset>
+
+      {form.type === "character" && (
       <fieldset className="flex min-w-0 flex-col gap-3">
         <legend className="font-sans text-xs uppercase tracking-wide text-ink-faint">
           Competences
@@ -449,6 +613,7 @@ function EntityForm({
           + Add competence
         </button>
       </fieldset>
+      )}
 
       <div className="mt-2 flex items-center gap-4">
         <button
@@ -458,6 +623,32 @@ function EntityForm({
         >
           {saving ? "Saving…" : isNew ? "Create" : "Save changes"}
         </button>
+        {onDelete && (
+          <div className="ml-auto flex items-center gap-4">
+            <button
+              type="button"
+              onClick={onDelete}
+              disabled={saving || deleteStatus === "deleting"}
+              className="border border-accent px-4 py-1.5 font-sans text-xs uppercase tracking-wide text-accent hover:bg-accent hover:text-paper transition-colors disabled:opacity-50"
+            >
+              {deleteStatus === "confirming"
+                ? "Click again to permanently delete"
+                : deleteStatus === "deleting"
+                  ? "Deleting…"
+                  : "Delete entity"}
+            </button>
+            {deleteStatus === "confirming" && (
+              <button
+                type="button"
+                onClick={onCancelDelete}
+                className="font-sans text-xs uppercase tracking-wide text-ink-faint hover:text-brass"
+              >
+                Cancel
+              </button>
+            )}
+            {deleteStatus === "error" && <span className="font-sans text-xs text-accent">{deleteError}</span>}
+          </div>
+        )}
         {error && <span className="font-sans text-xs text-accent">{error}</span>}
       </div>
     </form>

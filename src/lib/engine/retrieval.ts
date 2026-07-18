@@ -1,4 +1,4 @@
-import type { Campaign, Entity, FearState, RelationshipEntry, Retraction, Scene, SceneState, TurnRole } from "@/lib/schema";
+import type { Campaign, Entity, FearState, RelationshipEntry, Retraction, Scene, SceneActor, SceneState, TurnRole } from "@/lib/schema";
 import {
   listEntities,
   listScenes,
@@ -9,6 +9,8 @@ import {
   readRetractions,
   readScene,
 } from "@/lib/store";
+import { actorKeys, normalizeKey } from "./scene-state";
+import { wrapOocText } from "./ooc";
 
 /** A countdown that hit zero with nobody told — an authored payoff (see hidden-secret.ts's
  *  `effectOnZero`) that would otherwise sit in the file forever, unfired. */
@@ -21,6 +23,17 @@ interface PendingPayoff {
  *  meant to stay short and current, not become a second transcript; see the render note below. */
 const RECENT_RELATIONSHIP_ENTRIES = 6;
 
+/**
+ * How many of the most recent retractions to render — unlike relationship-log entries (narrative
+ * color, safe to lose), a dropped retraction risks the exact hallucination it corrected recurring,
+ * since the correction is the only thing stopping the model from reaching for it again. Set well
+ * above the relationship-log cap for that reason: the cost of keeping one too many is a few dozen
+ * tokens, the cost of dropping one too many is a repeat of a bug a human already had to catch once.
+ * The full ledger is never touched — this only bounds what's rendered into the prompt, the same
+ * way RECENT_RELATIONSHIP_ENTRIES bounds rendering without deleting history (see retraction-store.ts).
+ */
+const RECENT_RETRACTIONS = 20;
+
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
@@ -32,6 +45,52 @@ export interface ChatMessage {
 // than the general rule.
 const GEAR_FIELD_PATTERN = /gear|weapon|equip|armou?r/i;
 
+/**
+ * Normalized keys of every present actor on the active scene's roster, computed the same way the
+ * roster itself is deduplicated — an entity id, a display name, and that name with its article
+ * stripped, so "avena" and "the ink-phantom" both resolve the same way they do on the roster. Only
+ * `present` actors count: a guarded fact's confidant leaving the room doesn't retroactively unguard
+ * it, but it does mean they're no longer here to have heard it said, which is the whole point.
+ */
+export function presentActorKeysFor(sceneState: SceneState | undefined): Set<string> {
+  return new Set(
+    (sceneState?.actors ?? [])
+      .filter((a) => a.presence === "present")
+      .flatMap((a) => actorKeys(a))
+  );
+}
+
+/**
+ * Whether a field on `entity` should render to the narrator. A fact the narrator must not reveal
+ * is a fact the narrator does not see — the same mechanism that already works for hidden secrets,
+ * applied to entity fields. Unguarded fields (no matching entry in `entity.guarded`) always
+ * render, same as before this existed. A guarded field renders only if at least one of its
+ * `knownBy` entries matches a present roster actor; an empty `knownBy`, or an empty/absent roster,
+ * means it never renders — narrator-blind until the player edits the file, which is intended, not
+ * an edge case to fix (see entity.ts's guardedFieldSchema doc for why the annotate-and-ask-nicely
+ * version of this failed: the model complied by inventing off-screen provenance instead).
+ */
+export function isFieldVisible(entity: Entity, fieldKey: string, presentActorKeys: ReadonlySet<string>): boolean {
+  const guard = entity.guarded.find((g) => g.field === fieldKey);
+  if (!guard) return true;
+  return guard.knownBy.some((knower) => presentActorKeys.has(normalizeKey(knower)));
+}
+
+/**
+ * `" (he)"`, `" (a weather-lined woman with a spear)"`, `" (he — a weather-lined woman with a
+ * spear)"`, or `""` — whichever of `pronouns`/`description` the roster has actually recorded for
+ * this actor (see both fields' docs on SceneActor in schema/scene.ts). Rendered right on the
+ * roster line that already asserts everything else the model isn't allowed to re-derive
+ * (headcount, status, position); an attribute set once and never shown again is one the model has
+ * to reinvent from genre priors on the very next mention — the live incident this whole mechanism
+ * exists to prevent was exactly that, on both fields at once ("middle-aged man with a clipboard"
+ * became "weather-lined woman with a spear" in one reply).
+ */
+function identityNote(actor: SceneActor): string {
+  const parts = [actor.pronouns, actor.description].filter((p): p is string => Boolean(p));
+  return parts.length > 0 ? ` (${parts.join(" — ")})` : "";
+}
+
 function toChatRole(role: TurnRole): "user" | "assistant" {
   return role === "player" ? "user" : "assistant";
 }
@@ -40,6 +99,15 @@ export interface ContextPayload {
   systemPrompt: string;
   /** Recent scene turns as chat history, oldest first. Does not include the new player turn. */
   history: ChatMessage[];
+  /**
+   * The scene's tactical picture — roster/headcount, absent list, props, open threads, and (when
+   * a cover identity is active) the COVER IDENTITY block — rendered separately from `systemPrompt`
+   * so the caller can place it at the very end of the request, immediately before generation.
+   * Recency beats primacy: this used to sit mid-system-prompt, thousands of tokens before
+   * generation actually started. Empty string when there's nothing tactical to say (e.g. a scene
+   * that hasn't been through the draft flow yet).
+   */
+  tacticalBlock: string;
 }
 
 interface FullEntity {
@@ -81,7 +149,8 @@ export async function buildContextPayload(
   currentMessage?: string
 ): Promise<ContextPayload> {
   const entities = await listEntities(campaignId);
-  const { retractions } = await readRetractions(campaignId);
+  const { retractions: allRetractions } = await readRetractions(campaignId);
+  const retractions = allRetractions.slice(-RECENT_RETRACTIONS);
   const fear = await readFear(campaignId);
   const sceneMetas = await listScenes(campaignId);
 
@@ -136,9 +205,14 @@ export async function buildContextPayload(
   // continuity for a brand-new scene is handled via the recap below, not by splicing other
   // scenes' turns into the message history (which would blur where "now" actually is for the
   // model — see the scene-resume bug this replaced).
+  //
+  // An OOC turn (see schema/scene.ts's Turn.ooc) is wrapped rather than shown as ordinary player
+  // text — the model still sees it (an entity named OOC is a good reason to load its canon, and
+  // the player may be referring to something the GM needs to answer), but it must never read it as
+  // an in-fiction action to narrate.
   const history: ChatMessage[] = (activeScene?.turns ?? []).map((t) => ({
     role: toChatRole(t.role),
-    content: t.text,
+    content: t.ooc ? wrapOocText(t.text) : t.text,
   }));
 
   let sceneOpening: SceneOpening | undefined;
@@ -162,20 +236,19 @@ export async function buildContextPayload(
   const lastGmTurn = [...(activeScene?.turns ?? [])].reverse().find((t) => t.role === "gm");
   const lastGmWordCount = lastGmTurn ? lastGmTurn.text.trim().split(/\s+/).length : undefined;
 
-  return {
-    systemPrompt: renderSystemPrompt(
-      campaign,
-      fullEntities,
-      manifestEntities,
-      retractions,
-      fear,
-      sceneOpening,
-      lastGmWordCount,
-      activeScene?.meta.state,
-      pendingPayoffs
-    ),
-    history,
-  };
+  const { systemPrompt, tacticalBlock } = renderSystemPrompt(
+    campaign,
+    fullEntities,
+    manifestEntities,
+    retractions,
+    fear,
+    sceneOpening,
+    lastGmWordCount,
+    activeScene?.meta.state,
+    pendingPayoffs
+  );
+
+  return { systemPrompt, tacticalBlock, history };
 }
 
 function renderSystemPrompt(
@@ -188,9 +261,32 @@ function renderSystemPrompt(
   lastGmWordCount?: number,
   sceneState?: SceneState,
   pendingPayoffs: PendingPayoff[] = []
-): string {
+): { systemPrompt: string; tacticalBlock: string } {
+  const presentActorKeys = presentActorKeysFor(sceneState);
+  // Every entity is either full or manifest-only (see buildContextPayload's partition), so this
+  // covers every valid `subjectId` a relationship entry could name — used below to label an
+  // NPC-NPC beat with who it's actually about instead of just a bare id.
+  const entityNameById = new Map<string, string>();
+  for (const { entity } of fullEntities) entityNameById.set(entity.id, entity.name);
+  for (const entity of manifestEntities) entityNameById.set(entity.id, entity.name);
+  // Populated below, inside the entity loop, for any full entity with an active alias — moved out
+  // of "Established canon" and into the tactical block (see ContextPayload's doc): recency beats
+  // primacy, and "who am I allowed to be right now" is exactly the kind of fact that matters most
+  // right before generation starts, not thousands of tokens earlier. The heading's `[GOING BY
+  // ...]` tag stays put; only this paragraph moves.
+  const aliasCoverBlocks: string[] = [];
+
   const lines: string[] = [
     `You are the Game Master for "${campaign.name}", a solo, prose-driven RPG campaign in the style of an interactive novel.`,
+    // A weak-model benchmark run against this engine found the model breaking character and
+    // narrating its own reasoning process ("The user wants...") in every technique combination
+    // tested — a role instruction alone asks the model to adopt a persona on top of being an
+    // assistant, and under any pressure the assistant voice underneath reasserts itself. Naming
+    // the output channel itself, not just the character, forecloses "assistant mode" as somewhere
+    // a reply can go, rather than asking the model to resist drifting there.
+    "Everything you write is narration or in-character dialogue, read directly by the player as the " +
+      "story itself — there is no other channel, no aside, no explanation. If you're ever unsure what " +
+      "to do, narrate your way through the uncertainty in character rather than stepping outside it.",
   ];
   if (campaign.description) lines.push("", campaign.description);
 
@@ -203,7 +299,10 @@ function renderSystemPrompt(
         sceneOpening.recap,
         "Open this new scene with narration that picks up naturally from there (a time skip, a change of " +
           "location, a fresh beat — whichever fits) and end in a way that naturally invites the player's next " +
-          "action. You are speaking first here; do not wait for player input before narrating."
+          "action. Make the time skip explicit and concrete in the prose itself — \"the next morning,\" " +
+          "\"three days later,\" \"moments after\" — rather than leaving how much time has passed ambiguous; " +
+          "this scene's own sense of time starts fresh from what you establish here. You are speaking first " +
+          "here; do not wait for player input before narrating."
       );
     } else if (sceneOpening.hasEstablishedCanon) {
       lines.push(
@@ -248,19 +347,19 @@ function renderSystemPrompt(
       "moment the prose returns to what's actually happening right now, it returns to present tense " +
       "too. Don't let a backstory-heavy opening beat (recapping how the player got here, summarizing " +
       "the last few days) pull the whole reply into past tense and never snap back.",
-    "- Plain prose paragraphs only. Never use markdown formatting of any kind in your response — no " +
-      "**bold**, no bullet or numbered lists, no headings, no horizontal rules (***/---), no " +
-      '"Status:"-style labeled blocks. If a moment feels like it needs a list or a table, describe it in ' +
-      "a sentence instead.",
+    "- Plain prose paragraphs only — no markdown, no lists, no status lines, no bracketed footers, no " +
+      "mechanics talk; if it isn't story prose it doesn't belong in the reply. Wrong: " +
+      '"### The Room" as a heading, or any line starting with #, *, -, or a numbered list. Right: ' +
+      "plain paragraphs, with no heading or list markup anywhere in the reply.",
+    "- You are never visibly thinking, deciding, or interpreting the player's message — only " +
+      "narrating the result of it. Wrong: " +
+      '"The user wants Mara to react to the accusation, so she gets defensive." Right: ' +
+      '"Mara crosses her arms, jaw tight."',
     "- Every line of spoken dialogue gets standard double quotation marks, exactly like a novel. This is a " +
       'hard requirement, not a style preference, and it applies to every single spoken line, not just some ' +
       "of them. Wrong: Word? With what? he snapped. Right: " +
       '"Word? With what?" he snapped. If a character is speaking, their exact words belong inside quotation ' +
       "marks — never write a spoken line as a bare sentence folded into the narration.",
-    "- Never end your reply with a bracketed status summary (time elapsed, location, active " +
-      "quest, party mood, inventory, or similar), even as a single terse line like " +
-      '"[T+3d | Oakhaven | steady/guarded]". That information belongs nowhere in your visible ' +
-      "reply — the app tracks it separately. End on prose, not a line of state.",
     "- The player's actions have real stakes. Don't automatically succeed at everything just to keep the " +
       "story moving; let some things be hard, costly, or genuinely uncertain, and let failure or partial " +
       "success open new directions rather than dead ends.",
@@ -329,12 +428,7 @@ function renderSystemPrompt(
       "for the night, a borrowed cloak gets handed back once they're indoors) — don't just leave the " +
       "detail frozen forever, but don't silently drop it either as if it had never been mentioned.",
     '- Entities under "Known but undetailed" are real but you only have a one-line summary — refer to them ' +
-      "only in those general terms, and don't invent specifics that could contradict canon you haven't seen.",
-    "- Never end a reply with a bulleted or numbered list of options for the player to choose from — that's " +
-      "still a game-manual menu even without bold labels or a heading. If the moment naturally suggests a " +
-      "few different things the player might do, let that emerge from the prose itself (what's in view, what " +
-      "Faelen or another character suggests, what feels urgent) and end on an open, ungimmicked prompt for " +
-      "their action, not an itemized list."
+      "only in those general terms, and don't invent specifics that could contradict canon you haven't seen."
   );
 
   if (campaign.styleNotes) {
@@ -365,19 +459,6 @@ function renderSystemPrompt(
     "- Never ask the player to clarify game-mechanical details (their lane, a difficulty, whether to roll) " +
       "as visible narration — either call the tool with a reasonable judgment call, or don't call it and " +
       "just keep narrating in prose. A half-formed tool call written out as text is a bug, not an answer.",
-    "- Never show your mechanical reasoning as visible text either, even after you've actually called the " +
-      "tool — no \"Difficulty: 13\", no \"Lane: adjacent\", no \"Status:\" blocks, no bullet-point character " +
-      "sheets, nothing that looks like game notes. The player should only ever see story prose. If you " +
-      "catch yourself writing a heading, a bold label, or a bracketed aside about mechanics, delete it " +
-      "and narrate the same moment in prose instead.",
-    "- This includes the tool call itself: never write out `{\"tool\": \"roll_duality\", ...}` or any " +
-      "JSON-shaped text as your reply — that's the same mistake as a bracketed status block, just in a " +
-      "different shape, and it's never a substitute for the story. Wrong: replying with " +
-      "`{\"tool\": \"roll_duality\", \"difficulty\": 13, \"lane\": \"in-lane\"}` and nothing else. Right: " +
-      "actually invoke the tool through the normal function-calling mechanism (never as text), then once " +
-      "you have the result, write real prose describing what happened. A reply that's just the call written " +
-      "out as JSON, with no narration before or after it, is always wrong — if you're about to type an " +
-      "opening curly brace as part of your visible reply, stop and narrate instead.",
     "- If an action looks likely to fail given the character's lane, you can still let them attempt it — " +
       "consider giving a grounded, in-fiction hint of the difficulty first (a tell, a strain, a cost " +
       "already visible) rather than either silently succeeding anyway or flatly blocking the attempt " +
@@ -439,10 +520,19 @@ function renderSystemPrompt(
       const heading = entity.isPlayer
         ? `### ${entity.name} — ${entity.type} [PLAYER CHARACTER]${alias ? ` [GOING BY "${alias}"]` : ""}`
         : `### ${entity.name} — ${entity.type}${alias ? ` [GOING BY "${alias}"]` : ""}`;
-      lines.push("", heading, entity.summary);
+      lines.push("", heading);
+      // Not gated to the player: any entity can have a first-glance impression worth rendering
+      // distinctly from its deeper summary/backstory. The isPlayer-only instruction just below is
+      // what actually matters for the leak this field was built to stop (see entity.ts's doc) —
+      // that risk is specific to the player, the one entity forced into every scene regardless of
+      // presence. For an NPC, `surface` is just flavor: a stranger's first read of them, same idea.
+      if (entity.surface.trim()) {
+        lines.push(`Surface impression — what any stranger could plausibly notice at a glance: ${entity.surface.trim()}`);
+      }
+      lines.push(entity.summary);
       if (alias) {
-        lines.push(
-          `COVER IDENTITY ACTIVE — right now this character is "${alias}", NOT ${entity.name}. Anyone not ` +
+        aliasCoverBlocks.push(
+          `COVER IDENTITY ACTIVE — right now ${entity.name} is "${alias}", NOT ${entity.name}. Anyone not ` +
             `personally told otherwise knows them only as ${alias}, addresses them as ${alias}, and they answer ` +
             `to it. The real name is the thing the cover exists to hide: never put "${entity.name}" in any ` +
             `character's mouth in front of someone who has not already been told it — not a stranger's, not a ` +
@@ -459,21 +549,32 @@ function renderSystemPrompt(
         // private. Canon records what is TRUE; it says nothing about who has heard it.
         lines.push(
           "This section is who the player character IS — it is what YOU know as narrator, NOT public " +
-            "knowledge. What they have actually DONE is in the transcript, which is the only record " +
-            "of who was standing there when it happened. Before any character references something " +
-            "the player did, carries, or was paid for, check the transcript for whether they were " +
-            "physically in the room. If they weren't, they don't know — and you may NOT invent an " +
-            "off-screen way for them to have found out. No informant who reported it, no men who " +
-            "rode out and saw it, no rumour going round the town, no prisoner who talked. Those are " +
-            "not clever reconciliations; they are how every character in the world ends up knowing " +
-            "everything the player knows, which leaves the player nothing to tell anyone and no " +
-            "reason to speak. An NPC discovering they were wrong about the player is a scene. An NPC " +
-            "who already knows is a dead end. When in doubt, they have not heard of them."
+            "knowledge, with exactly one exception: the surface impression above (if present) is " +
+            "genuinely visible on sight, so a stranger sizing them up can react to it freely. " +
+            "Everything else — archetype, profession, reputation, vice, employment, history — is " +
+            "exactly as private as an event the player did in a room nobody else was in. A stranger " +
+            "does not get to call them 'a sellsword' or 'a disgraced noble' or name their trade or " +
+            "their past just because it's written on the sheet; that read has to be earned by the " +
+            "surface impression alone, or by something the transcript actually shows this speaker " +
+            "witnessed or was told. What they have actually DONE is in the transcript, which is the " +
+            "only record of who was standing there when it happened. Before any character references " +
+            "something the player did, carries, was paid for, or IS, check the transcript for whether " +
+            "they were physically in the room. If they weren't, they don't know — and you may NOT " +
+            "invent an off-screen way for them to have found out. No informant who reported it, no " +
+            "men who rode out and saw it, no rumour going round the town, no prisoner who talked. " +
+            "Those are not clever reconciliations; they are how every character in the world ends up " +
+            "knowing everything the player knows, which leaves the player nothing to tell anyone and " +
+            "no reason to speak. An NPC discovering they were wrong about the player is a scene. An " +
+            "NPC who already knows is a dead end. When in doubt, they have not heard of them."
         );
       }
       const lockedSet = new Set(entity.locked);
-      const lockedFields = Object.entries(entity.fields).filter(([k]) => lockedSet.has(k));
-      const openFields = Object.entries(entity.fields).filter(([k]) => !lockedSet.has(k));
+      // Guarding decides whether a field renders at all; locking (below) decides whether a
+      // rendered field can be rewritten. A guarded+locked field that fails the visibility check is
+      // dropped here, before locking ever gets a say — there's nothing to protect if it never renders.
+      const visibleFields = Object.entries(entity.fields).filter(([k]) => isFieldVisible(entity, k, presentActorKeys));
+      const lockedFields = visibleFields.filter(([k]) => lockedSet.has(k));
+      const openFields = visibleFields.filter(([k]) => !lockedSet.has(k));
       if (lockedFields.length > 0) {
         lines.push("LOCKED (verbatim, never rewrite):");
         for (const [key, value] of lockedFields) lines.push(`- ${key}: "${value}"`);
@@ -503,6 +604,12 @@ function renderSystemPrompt(
         lines.push("Competences:");
         for (const c of entity.competences) lines.push(`- ${c.domain} (${c.lane}): ${c.grounding}`);
       }
+      // Durable possessions — see inventoryItemSchema's doc (schema/entity.ts) for why this is
+      // separate from the `gear`-shaped fields above: this is the structured record that actually
+      // survives a scene boundary, so it's the one to trust for "does this character still have X."
+      if (entity.inventory.length > 0) {
+        lines.push(`Carrying: ${entity.inventory.map((i) => i.name).join(", ")}`);
+      }
       if (body) lines.push("", body);
 
       // Scene-scoped observations belong here, not baked into `body` as if they were permanent
@@ -513,7 +620,13 @@ function renderSystemPrompt(
       // folded into what's presented as this character's permanent nature.
       if (recentHistory.length > 0) {
         lines.push("", `Recent history with ${entity.name} (specific past beats, not permanent traits):`);
-        for (const rel of recentHistory) lines.push(`- ${rel.note}`);
+        for (const rel of recentHistory) {
+          // `subjectId` (schema/relationship.ts) marks a beat that's about a THIRD character, not
+          // the player — omitted (the common case) means "with the player," which needs no label
+          // at all here since that's what this whole section is already framed as being about.
+          const subjectName = rel.subjectId ? entityNameById.get(rel.subjectId) : undefined;
+          lines.push(subjectName ? `- (with ${subjectName}) ${rel.note}` : `- ${rel.note}`);
+        }
       }
     }
   }
@@ -544,15 +657,40 @@ function renderSystemPrompt(
     );
   }
 
+  // Built up separately from `lines` and returned as its own string — see ContextPayload's doc on
+  // `tacticalBlock` for why this no longer lives mid-system-prompt. The alias COVER IDENTITY
+  // block(s) captured during the entity loop above lead it off, when present.
+  const tacticalLines: string[] = [...aliasCoverBlocks];
+
   const hasSceneState =
     sceneState &&
     (sceneState.purpose ||
+      sceneState.location ||
+      sceneState.time ||
+      sceneState.tone ||
       sceneState.actors.length > 0 ||
       sceneState.props.length > 0 ||
       sceneState.openThreads.length > 0 ||
       sceneState.events.length > 0);
   if (hasSceneState) {
-    lines.push("", "## This scene — what is true right now");
+    tacticalLines.push("", "## This scene — what is true right now");
+    // Placed first, deliberately — the physical setting is the most basic orientation fact there
+    // is, and it's the one "who/where" dimension roster/props were never actually tracking (see
+    // SceneState.location's doc for the live bug: a townhouse established as Upper-City-adjacent
+    // across an entire prior scene, then the very next reply stepping straight out its door into
+    // Low-Town with zero travel narrated). Stating it as a fact to check against, not something to
+    // reconstruct from memory of prior prose, is the whole fix.
+    if (sceneState.location) {
+      tacticalLines.push(`Current location: ${sceneState.location}`);
+    }
+    // Same fix, same reasoning, applied to the time axis — see SceneState.time's doc for why an
+    // untracked in-fiction clock is the same failure shape as an untracked location.
+    if (sceneState.time) {
+      tacticalLines.push(`Current time: ${sceneState.time}`);
+    }
+    if (sceneState.tone) {
+      tacticalLines.push(`Tone right now: ${sceneState.tone}`);
+    }
     if (sceneState.purpose) {
       // The end_scene guidance sits on the purpose itself rather than in its own section earlier
       // in the prompt — same reasoning as the gear note above, and as the word-count correction
@@ -560,7 +698,7 @@ function renderSystemPrompt(
       // than the same rule sitting among a dozen others a thousand words away. Live play had the
       // GM land a perfect curtain — the tower opening to the sky, the antagonist dissolving — and
       // never call the tool, because the guidance was nowhere near the purpose it referred to.
-      lines.push(
+      tacticalLines.push(
         `Purpose: ${sceneState.purpose}`,
         "When that purpose is settled, call the `end_scene` tool — after you finish narrating this " +
           "reply, never instead of narrating it. Settled does NOT mean achieved: a purpose the " +
@@ -579,8 +717,8 @@ function renderSystemPrompt(
     // happened — it reconstructed a wrong answer from memory of its own prose instead of reading
     // one that was already settled.
     if (sceneState.events.length > 0) {
-      lines.push("", "What has actually happened in this scene — settled fact, never contradict or rewrite it:");
-      for (const event of sceneState.events) lines.push(`- ${event}`);
+      tacticalLines.push("", "What has actually happened in this scene — settled fact, never contradict or rewrite it:");
+      for (const event of sceneState.events) tacticalLines.push(`- ${event}`);
     }
 
     // Counts only `present` actors, never the whole roster — corpses and departed characters stay
@@ -592,44 +730,47 @@ function renderSystemPrompt(
     const absent = sceneState.actors.filter((a) => a.presence !== "present");
 
     if (present.length > 0) {
-      lines.push(
+      tacticalLines.push(
         "",
         `Who is here — this list is complete. There ${present.length === 1 ? "is exactly 1 person" : `are exactly ${present.length} people`} in this scene besides you. Never introduce a new person without narrating their arrival, and never lose track of one.`
       );
       for (const actor of present) {
-        lines.push(`- ${actor.name} — ${actor.status}${actor.where ? ` — ${actor.where}` : ""}`);
+        tacticalLines.push(`- ${actor.name}${identityNote(actor)} — ${actor.status}${actor.where ? ` — ${actor.where}` : ""}`);
       }
     }
 
     if (absent.length > 0) {
-      lines.push(
+      tacticalLines.push(
         "",
         "No longer in the scene — do NOT count these among the people above, and don't have them " +
           "act, speak, or reappear unless something in the fiction actually brings them back:"
       );
       for (const actor of absent) {
         const label = actor.presence === "dead" ? "dead" : "gone";
-        lines.push(`- ${actor.name} (${label}) — ${actor.status}${actor.where ? ` — ${actor.where}` : ""}`);
+        tacticalLines.push(`- ${actor.name}${identityNote(actor)} (${label}) — ${actor.status}${actor.where ? ` — ${actor.where}` : ""}`);
       }
     }
 
     if (sceneState.props.length > 0) {
-      lines.push("", "Where things are:");
-      for (const prop of sceneState.props) lines.push(`- ${prop.name} — ${prop.where}`);
+      tacticalLines.push("", "Where things are:");
+      for (const prop of sceneState.props) tacticalLines.push(`- ${prop.name} — ${prop.where}`);
     }
 
     const unresolvedThreads = sceneState.openThreads.filter((t) => !t.resolved);
     if (unresolvedThreads.length > 0) {
-      lines.push("", "Questions you have raised and not answered:");
-      for (const thread of unresolvedThreads) lines.push(`- ${thread.question}`);
-      lines.push("Prefer answering one of these to raising a new one.");
+      tacticalLines.push("", "Questions you have raised and not answered:");
+      for (const thread of unresolvedThreads) tacticalLines.push(`- ${thread.question}`);
+      tacticalLines.push("Prefer answering one of these to raising a new one.");
     }
   }
 
-  // Placed last, deliberately — a concrete, personalized correction about the reply the model
-  // itself just wrote is a far harder signal to drift past than a generic rule sitting among a
-  // dozen others earlier in this prompt, and this is the last thing read before it starts
-  // generating.
+  // Placed in tacticalBlock, not systemPrompt — a concrete, personalized correction about the
+  // reply the model itself just wrote is a far harder signal to drift past than a generic rule
+  // sitting among a dozen others earlier in this prompt, and tacticalBlock is genuinely the last
+  // thing read before generation starts (see ContextPayload's doc on tacticalBlock); systemPrompt
+  // is the very first message, thousands of tokens earlier. This used to push onto `lines`
+  // instead, which put it in the first message despite the comment here claiming it was last —
+  // recency was the whole point of the section and it wasn't actually getting it.
   // Fires on the 200-word target, not the old 250 "hard cap". That gap was a dead zone where drift
   // accumulated unpunished: live play had four consecutive turns at 210-240 words — over target,
   // under the trigger, so never corrected — which established ~230 as acceptable, and the fifth
@@ -639,7 +780,7 @@ function renderSystemPrompt(
   // blown out.
   if (lastGmWordCount !== undefined && lastGmWordCount > 200) {
     const badlyOver = lastGmWordCount > 300;
-    lines.push(
+    tacticalLines.push(
       "",
       "## Before you write this reply",
       `Your own last reply in this scene ran to approximately ${lastGmWordCount} words — past the ` +
@@ -661,9 +802,9 @@ function renderSystemPrompt(
   // payoff coming due (see hidden-secret.ts's effectOnZero); left unrendered, it sits in the file
   // forever, an event nobody was ever told happened. A player who paid a cost never sees narrated.
   if (pendingPayoffs.length > 0) {
-    lines.push("", "## A cost has come due");
+    tacticalLines.push("", "## A cost has come due");
     for (const payoff of pendingPayoffs) {
-      lines.push(
+      tacticalLines.push(
         `${payoff.entityName}: ${payoff.effectOnZero}`,
         "This is happening now — work it into this reply, in-fiction, as a real and felt " +
           "consequence, not a status update. Improvise the specific detail and moment; the line " +
@@ -672,5 +813,16 @@ function renderSystemPrompt(
     }
   }
 
-  return lines.join("\n");
+  // The literal last words the model reads before it starts generating. Reasserted here, at
+  // maximum recency, rather than trusted to the single mention near the top of systemPrompt (see
+  // "How to narrate" above) — the same benchmark run that motivated the channel framing at the top
+  // of this prompt found stray markdown and visible reasoning surviving in every technique
+  // configuration tested, meaning one early mention wasn't holding across a long context.
+  tacticalLines.push(
+    "",
+    "Prose only, no markdown, no headers, no lists, no meta-commentary about what you're doing or " +
+      "why — just the narration, in character, starting now."
+  );
+
+  return { systemPrompt: lines.join("\n"), tacticalBlock: tacticalLines.join("\n").trim() };
 }

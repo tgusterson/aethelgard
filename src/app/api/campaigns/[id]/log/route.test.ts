@@ -64,13 +64,15 @@ describe("GET /api/campaigns/[id]/log", () => {
       status: "applied",
       appliedCounts: {
         entityUpdates: 1,
-        newEntities: 0,
         relationshipEntries: 0,
         clueDeliveries: 0,
         countdownTicks: 0,
         countdownDeliveries: 0,
+        inventoryChanges: 0,
+        knowledgeGrants: 0,
       },
       contradictions: [],
+      newEntityProposals: [],
       skipped: [],
     });
 

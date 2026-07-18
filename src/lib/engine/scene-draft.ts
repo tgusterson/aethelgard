@@ -11,6 +11,7 @@ import {
 } from "@/lib/schema";
 import { listEntities, readScene } from "@/lib/store";
 import { createClient } from "@/lib/ai/client";
+import { withCachedSystemPrefix } from "@/lib/ai/prompt-cache";
 import { normalizeKey, playerKeysFor } from "./scene-state";
 import { MAX_JSON_RESPONSE_TOKENS, extractValidItems, stripJsonFence } from "./json-response";
 
@@ -42,6 +43,12 @@ interface PriorScene {
   /** The scene's own append-only beat log — already one sentence per beat, so it's the highest-
    *  signal input here and the least likely to have drifted. */
   events: string[];
+  /** What the ending scene was FOR (SceneState.purpose) — without this, the compaction model has
+   *  to infer whether the scene's purpose was achieved, failed, or abandoned purely from the raw
+   *  transcript, never actually being told what that purpose was in the first place. Empty string
+   *  (never undefined) for a scene that never had one set, so the prompt-builder's truthiness check
+   *  below just skips the section rather than needing its own presence check. */
+  purpose: string;
 }
 
 async function readPriorScene(campaignId: string, priorSceneId: string): Promise<PriorScene | undefined> {
@@ -51,6 +58,7 @@ async function readPriorScene(campaignId: string, priorSceneId: string): Promise
     transcript: scene.turns.map((t) => `${t.role === "gm" ? "GM" : "Player"}: ${t.text}`).join("\n\n"),
     previously: scene.meta.state.previously,
     events: scene.meta.state.events,
+    purpose: scene.meta.state.purpose,
   };
 }
 
@@ -68,7 +76,8 @@ function buildScenePrompt(
   campaignName: string,
   campaignDescription: string,
   prior: PriorScene | undefined,
-  manifest: string
+  manifest: string,
+  instruction?: string
 ): string {
   const lines: string[] = [
     "You are drafting the opening state for the next scene of a persistent-memory solo RPG " +
@@ -122,6 +131,16 @@ function buildScenePrompt(
     if (prior.previously) {
       lines.push("", "## The recap as it stood BEFORE the scene below", prior.previously);
     }
+    if (prior.purpose) {
+      lines.push(
+        "",
+        "## What the scene that just ended was FOR",
+        prior.purpose,
+        "Use this to judge how the scene actually landed — decisively achieved, failed, abandoned, or " +
+          "left genuinely open — and fold that resolution into `previously` as narrative shape, the same " +
+          "way you would any other settled or unsettled beat."
+      );
+    }
     if (prior.events.length > 0) {
       lines.push("", "## Settled beats of the scene below (highest-signal input — start here)");
       for (const event of prior.events) lines.push(`- ${event}`);
@@ -141,6 +160,10 @@ function buildScenePrompt(
       "This is the very first scene of the campaign — there is no prior scene to continue from. " +
         `Ground the opening state in the campaign's own premise: ${campaignDescription || "(none given)"}`
     );
+  }
+
+  if (instruction) {
+    lines.push("", "## The author's specific instruction for this draft", instruction);
   }
 
   return lines.join("\n");
@@ -163,7 +186,8 @@ async function generateSceneDraftFromContext(
   campaignDescription: string,
   manifest: string,
   prior: PriorScene | undefined,
-  playerKeys: ReadonlySet<string>
+  playerKeys: ReadonlySet<string>,
+  instruction?: string
 ): Promise<{ ok: true; result: SceneDraftResult } | { ok: false; error: string }> {
   const config = resolveExtractionConfig(aiConfig);
   const client = createClient(config);
@@ -172,10 +196,13 @@ async function generateSceneDraftFromContext(
     model: config.model,
     response_format: { type: "json_object" },
     max_tokens: MAX_JSON_RESPONSE_TOKENS,
-    messages: [
-      { role: "system", content: buildScenePrompt(campaignName, campaignDescription, prior, manifest) },
-      { role: "user", content: "Produce the JSON now." },
-    ],
+    messages: withCachedSystemPrefix(
+      [
+        { role: "system", content: buildScenePrompt(campaignName, campaignDescription, prior, manifest, instruction) },
+        { role: "user", content: "Produce the JSON now." },
+      ],
+      config
+    ),
   });
 
   const raw = completion.choices[0]?.message?.content ?? "";
@@ -188,7 +215,7 @@ async function generateSceneDraftFromContext(
 
   const container = typeof parsedJson === "object" && parsedJson !== null ? (parsedJson as Record<string, unknown>) : {};
   const skipped: string[] = [];
-  // Same server-side exclusion the scene-state pass applies (see applySceneStatePatch): the roster
+  // Same server-side exclusion the scene-state pass applies (see applyDerivedSceneState): the roster
   // renders as "who is here besides you", so the player never belongs on it. Enforced here too
   // because this path doesn't go through that merge — a drafted scene was opening with Sir Barthan
   // listed among the people the player was told they'd find in the room.
@@ -221,7 +248,8 @@ export async function generateSceneDraft(
   aiConfig: AiConfig,
   campaignId: string,
   campaign: Campaign,
-  priorSceneId?: string
+  priorSceneId?: string,
+  instruction?: string
 ): Promise<{ ok: true; result: SceneDraftResult } | { ok: false; error: string }> {
   const [prior, manifest, entities] = await Promise.all([
     priorSceneId ? readPriorScene(campaignId, priorSceneId) : Promise.resolve(undefined),
@@ -229,7 +257,15 @@ export async function generateSceneDraft(
     listEntities(campaignId),
   ]);
 
-  return generateSceneDraftFromContext(aiConfig, campaign.name, campaign.description, manifest, prior, playerKeysFor(entities));
+  return generateSceneDraftFromContext(
+    aiConfig,
+    campaign.name,
+    campaign.description,
+    manifest,
+    prior,
+    playerKeysFor(entities),
+    instruction
+  );
 }
 
 /**
@@ -243,7 +279,8 @@ export async function generateOpeningSceneDraft(
   aiConfig: AiConfig,
   campaignName: string,
   campaignDescription: string,
-  draftEntities: DraftEntityProposal[]
+  draftEntities: DraftEntityProposal[],
+  instruction?: string
 ): Promise<{ ok: true; result: SceneDraftResult } | { ok: false; error: string }> {
   const manifest =
     draftEntities.length === 0
@@ -253,5 +290,13 @@ export async function generateOpeningSceneDraft(
     draftEntities.filter((e) => e.isPlayer).flatMap((e) => [normalizeKey(e.id), normalizeKey(e.name)])
   );
 
-  return generateSceneDraftFromContext(aiConfig, campaignName, campaignDescription, manifest, undefined, playerKeys);
+  return generateSceneDraftFromContext(
+    aiConfig,
+    campaignName,
+    campaignDescription,
+    manifest,
+    undefined,
+    playerKeys,
+    instruction
+  );
 }
