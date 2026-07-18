@@ -5,8 +5,11 @@ import Link from "next/link";
 import type { RollEntry, Turn } from "@/lib/schema";
 // Direct submodule path, never the "@/lib/engine" barrel — that barrel also re-exports
 // server-only modules (retrieval.ts, extraction.ts) that pull in Node's fs and would break
-// the client bundle. narration-filter.ts has zero dependencies, safe to share as-is.
+// the client bundle. narration-filter.ts, ooc.ts, and stream-protocol.ts have zero dependencies,
+// safe to share as-is.
 import { cleanNarration } from "@/lib/engine/narration-filter";
+import { parseOocPrefix } from "@/lib/engine/ooc";
+import { parseTurnStream, type TurnStatus } from "@/lib/engine/stream-protocol";
 import { renderEmphasis } from "./render-emphasis";
 import { SessionLogPanel, type LogData } from "./session-log-panel";
 import {
@@ -36,6 +39,14 @@ function describeRoll(roll: RollEntry): string {
 // notice arrives as ordinary GM text. Matched here only to offer a retry button; never used to
 // alter what's shown or persisted.
 const MID_STREAM_FAILURE_MARKER = "The connection to the GM faltered here";
+
+// The working indicator's label for each phase of a buffered turn (see stream-protocol.ts) — no
+// status yet means generation itself is still running; "reviewing"/"revising" mean the raw prose
+// already finished and the player is waiting on the coherence gate, not the model's typing speed.
+const STREAM_STATUS_LABEL: Record<TurnStatus, string> = {
+  reviewing: "Checking continuity…",
+  revising: "Revising…",
+};
 
 export function ChatView({ campaignId, campaignName, sceneId, sceneTitle, initialTurns, immersiveModeDefault }: ChatViewProps) {
   const [turns, setTurns] = useState<Turn[]>(initialTurns);
@@ -186,6 +197,13 @@ export function ChatView({ campaignId, campaignName, sceneId, sceneTitle, initia
   const sceneEnded = pendingDraft !== null;
   const presentDraftActors = pendingDraft?.actors.filter((a) => a.presence === "present") ?? [];
 
+  // Same reasoning as pendingDraft above: fetchLog already runs on mount and after every turn, so
+  // this is free. Without a badge here, an open flag (a name the critic caught, a still-wrong
+  // retry) only surfaces if the player thinks to open a side panel they have no reason to expect
+  // has changed — the whole point of confirm/dismiss is that the player decides, but they can't
+  // decide about something they don't know is waiting.
+  const openFlagCount = logData?.auditFlags.filter((f) => f.status === "open").length ?? 0;
+
   async function beginNextScene() {
     setBeginningNextScene(true);
     try {
@@ -212,7 +230,11 @@ export function ChatView({ campaignId, campaignName, sceneId, sceneTitle, initia
     setError(null);
     setCatchRetryMessage(null);
     if ("message" in requestBody) {
-      setTurns((prev) => [...prev, { role: "player", text: requestBody.message }]);
+      // Mirrors the server's own parsing (see turns/route.ts) so the optimistic echo here matches
+      // what actually gets persisted — same stripped text, same flag — rather than showing the
+      // raw "// ..." marker until the next reload.
+      const { ooc, text } = parseOocPrefix(requestBody.message);
+      setTurns((prev) => [...prev, { role: "player", text, ooc }]);
     }
     setIsStreaming(true);
     setStreamingText("");
@@ -244,26 +266,39 @@ export function ChatView({ campaignId, campaignName, sceneId, sceneTitle, initia
         setStreamingText(full);
       }
 
-      // Mirror the server's persistence rule exactly (see turns/route.ts): on a beginScene the
-      // failure notice is never written to the scene, because there's no player turn it would
-      // orphan. The notice still streams to the player either way — but committing it to the
-      // client's transcript would both diverge from the record and, worse, strand them: it hides
-      // the placeholder's "let the GM set the scene" button (which needs turns.length === 0) while
-      // offering no Retry, since retry resends the player's message and a beginScene has none.
-      // That combination left a fresh campaign with no way forward at all.
-      const failureAt = full.indexOf(MID_STREAM_FAILURE_MARKER);
-      const openingFailed = failureAt !== -1 && !("message" in requestBody);
-      const committed = openingFailed ? full.slice(0, failureAt) : full;
+      // The server-authoritative final payload (see stream-protocol.ts) — present exactly when
+      // the server actually persisted a GM turn. Committed VERBATIM, never re-run through
+      // cleanNarration: it's already clean, and this is the one guarantee this whole redesign
+      // exists for — the text the player is about to read is the text that's actually on disk,
+      // not whatever happened to be streaming when the connection closed.
+      const parsed = parseTurnStream(full);
+      let committed: string;
+      if (parsed.finalText !== undefined) {
+        committed = parsed.finalText;
+      } else {
+        // No final payload arrived — nothing was persisted server-side (the mid-stream-failure,
+        // notice-only case; see turns/route.ts). Fall back to the raw draft accumulation, run
+        // through the same cleanup the server would have applied had it actually persisted.
+        const draftCommitted = cleanNarration(parsed.draftText.trim());
 
-      if (openingFailed && !committed.trim()) {
-        setError("The GM couldn't open the scene — nothing was saved. Try again.");
+        // Mirror the server's persistence rule exactly: on a beginScene the failure notice is
+        // never written to the scene, because there's no player turn it would orphan. The notice
+        // still streamed to the player either way — but committing it to the client's transcript
+        // would both diverge from the record and, worse, strand them: it hides the placeholder's
+        // "let the GM set the scene" button (which needs turns.length === 0) while offering no
+        // Retry, since retry resends the player's message and a beginScene has none. That
+        // combination left a fresh campaign with no way forward at all.
+        const failureAt = draftCommitted.indexOf(MID_STREAM_FAILURE_MARKER);
+        const openingFailed = failureAt !== -1 && !("message" in requestBody);
+        committed = openingFailed ? draftCommitted.slice(0, failureAt) : draftCommitted;
+
+        if (openingFailed && !committed.trim()) {
+          setError("The GM couldn't open the scene — nothing was saved. Try again.");
+        }
       }
 
       if (committed.trim()) {
-        // Same cleanup the server applies before persisting — see narration-filter.ts. The live
-        // typing animation above already showed the raw text; this only affects what gets
-        // committed to the visible transcript once the turn is done.
-        setTurns((prev) => [...prev, { role: "gm", text: cleanNarration(committed.trim()) }]);
+        setTurns((prev) => [...prev, { role: "gm", text: committed, ooc: false }]);
 
         // Correlate rolls to this turn by comparing counts before/after, rather than hacking
         // the plain-text streaming protocol to carry structured data inline.
@@ -307,6 +342,11 @@ export function ChatView({ campaignId, campaignName, sceneId, sceneTitle, initia
   }
 
   const showPlaceholder = turns.length === 0 && !isStreaming;
+
+  // Drives the working indicator below — parsed fresh from the raw accumulation on every render
+  // rather than tracked as its own state, since parseTurnStream is a cheap whole-string parse and
+  // this is the only place that ever needs the result (see stream-protocol.ts).
+  const streamStatus = parseTurnStream(streamingText).status;
 
   // Derived from the actual transcript, not tracked as separate state — this is what makes it
   // work for a failure that's just sitting in the loaded history (from before this page was even
@@ -385,7 +425,7 @@ export function ChatView({ campaignId, campaignName, sceneId, sceneTitle, initia
             <button
               type="button"
               className="glyph-btn relative"
-              title="Session log"
+              title={openFlagCount > 0 ? `Session log — ${openFlagCount} flagged for review` : "Session log"}
               aria-expanded={logOpen}
               onClick={() => {
                 setLogOpen(true);
@@ -395,6 +435,14 @@ export function ChatView({ campaignId, campaignName, sceneId, sceneTitle, initia
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.4">
                 <path d="M4 6h16M4 12h11M4 18h16" />
               </svg>
+              {openFlagCount > 0 && (
+                <span
+                  className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 font-sans text-[0.6rem] leading-none text-paper"
+                  aria-hidden="true"
+                >
+                  {openFlagCount}
+                </span>
+              )}
             </button>
           </div>
         </div>
@@ -457,26 +505,35 @@ export function ChatView({ campaignId, campaignName, sceneId, sceneTitle, initia
               ref={i === turns.length - 1 ? latestPlayerTurnRef : undefined}
               className="player-turn scroll-mt-24"
             >
-              <span className="mb-1 block font-sans text-xs uppercase tracking-wide text-ink-faint">You</span>
-              <p className="font-serif text-base italic leading-relaxed text-ink-soft">{turn.text}</p>
+              <span className="mb-1 block font-sans text-xs uppercase tracking-wide text-ink-faint">
+                {turn.ooc ? "You — out of character" : "You"}
+              </span>
+              {/* OOC turns render as plain (non-italic) text, matching how they're treated
+                  everywhere else — the player talking to the GM, not their character speaking. */}
+              <p
+                className={
+                  turn.ooc
+                    ? "font-sans text-sm leading-relaxed text-ink-faint"
+                    : "font-serif text-base italic leading-relaxed text-ink-soft"
+                }
+              >
+                {turn.text}
+              </p>
             </div>
           )
         )}
 
+        {/* Partial prose is never rendered — see stream-protocol.ts. Once the continuity critic
+            could regenerate a reply the player had already watched stream in, showing tokens
+            live stopped being safe: text the player has read can never change after the fact.
+            This working indicator is the only thing shown while a turn is in flight; the
+            finished, reviewed reply appears whole once it's actually settled. */}
         {isStreaming && (
           <div className="gm-prose">
-            {streamingText.length === 0
-              ? (
-                <p className="text-ink-faint">
-                  <span className="cursor-blink" />
-                </p>
-              )
-              : streamingText.split(/\n{2,}/).map((para, j, arr) => (
-                <p key={j}>
-                  {renderEmphasis(para)}
-                  {j === arr.length - 1 && <span className="cursor-blink" />}
-                </p>
-              ))}
+            <p className="text-ink-faint">
+              {streamStatus ? STREAM_STATUS_LABEL[streamStatus] : "The GM is writing…"}
+              <span className="cursor-blink" />
+            </p>
           </div>
         )}
 

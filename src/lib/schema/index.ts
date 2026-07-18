@@ -12,3 +12,4 @@ export * from "./ai-config";
 export * from "./extraction";
 export * from "./audit-flag";
 export * from "./campaign-draft";
+export * from "./turn-log";

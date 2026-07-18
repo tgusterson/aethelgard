@@ -14,6 +14,9 @@ export const draftEntityProposalSchema = z.object({
   type: entityTypeSchema,
   name: z.string().min(1),
   summary: z.string().min(1),
+  /** See entity.ts's `surface` doc — a physically-observable impression, distinct from the
+   *  identity/history in `summary`, that any stranger could plausibly notice at a glance. */
+  surface: z.string().default(""),
   tags: z.array(z.string()).default([]),
   fields: z.record(z.string(), z.unknown()).default({}),
   /** Suggested only — the human toggles the actual lock state in the review step. */

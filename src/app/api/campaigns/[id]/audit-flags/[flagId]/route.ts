@@ -1,9 +1,10 @@
 import { confirmAuditFlag, dismissAuditFlag, readCampaign } from "@/lib/store";
 
 /**
- * Confirming promotes the flag into a real retraction (see audit-flag-store.ts) — the only path
- * by which an automated check (the deterministic pronoun checker, or extraction's own
- * contradiction-detection) can ever affect future generation, and only with a human in the loop.
+ * Confirming promotes the flag into a real retraction, or — for a new-entity proposal — writes
+ * the entity itself (see audit-flag-store.ts). Either way it's the only path by which an
+ * automated check (the deterministic pronoun checker, or extraction's own contradiction/new-cast
+ * detection) can ever affect future generation, and only with a human in the loop.
  */
 export async function PATCH(
   request: Request,

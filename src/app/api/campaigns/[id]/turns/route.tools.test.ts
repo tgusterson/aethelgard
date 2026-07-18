@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { nowIso } from "@/lib/schema";
+import { parseTurnStream } from "@/lib/engine/stream-protocol";
 import type * as StoreModule from "@/lib/store";
 import type { POST as PostType } from "./route";
 
@@ -164,8 +165,11 @@ describe.each([["openai" as const], ["gemini" as const]])("POST /api/campaigns/[
     const res = await POST(request, ctxFor("the-hollow-wick"));
     expect(res.status).toBe(200);
 
+    // Buffered turn delivery (see stream-protocol.ts): draft tokens still stream for liveness
+    // (including across the tool-call round trip), but the reply is the text after the final
+    // sentinel — same content here since nothing violated the gate, just wrapped in the new protocol.
     const streamed = await readAll(res);
-    expect(streamed).toBe(
+    expect(parseTurnStream(streamed).finalText).toBe(
       "You reach for the ledge. Your fingers find purchase and you haul yourself up, scraped but sure."
     );
 
@@ -188,6 +192,7 @@ describe.each([["openai" as const], ["gemini" as const]])("POST /api/campaigns/[
     expect(scene?.turns.at(-1)).toEqual({
       role: "gm",
       text: "You reach for the ledge. Your fingers find purchase and you haul yourself up, scraped but sure.",
+      ooc: false,
     });
   });
 });

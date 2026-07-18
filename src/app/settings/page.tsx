@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 
 interface ProviderFormState {
   baseUrl: string;
@@ -17,6 +18,8 @@ export default function SettingsPage() {
   const [generation, setGeneration] = useState<ProviderFormState>(EMPTY_PROVIDER);
   const [useSeparateExtraction, setUseSeparateExtraction] = useState(false);
   const [extraction, setExtraction] = useState<ProviderFormState>(EMPTY_PROVIDER);
+  const [useCritic, setUseCritic] = useState(false);
+  const [critic, setCritic] = useState<ProviderFormState>(EMPTY_PROVIDER);
   const [cacheEnabled, setCacheEnabled] = useState(false);
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   const [loaded, setLoaded] = useState(false);
@@ -24,17 +27,30 @@ export default function SettingsPage() {
   useEffect(() => {
     fetch("/api/settings/ai")
       .then((res) => res.json())
-      .then((data: { config: null | { generation: ProviderFormState; extraction?: ProviderFormState; cacheEnabled: boolean } }) => {
-        if (data.config) {
-          setGeneration(data.config.generation);
-          if (data.config.extraction) {
-            setUseSeparateExtraction(true);
-            setExtraction(data.config.extraction);
+      .then(
+        (data: {
+          config: null | {
+            generation: ProviderFormState;
+            extraction?: ProviderFormState;
+            critic?: ProviderFormState;
+            cacheEnabled: boolean;
+          };
+        }) => {
+          if (data.config) {
+            setGeneration(data.config.generation);
+            if (data.config.extraction) {
+              setUseSeparateExtraction(true);
+              setExtraction(data.config.extraction);
+            }
+            if (data.config.critic) {
+              setUseCritic(true);
+              setCritic(data.config.critic);
+            }
+            setCacheEnabled(data.config.cacheEnabled);
           }
-          setCacheEnabled(data.config.cacheEnabled);
+          setLoaded(true);
         }
-        setLoaded(true);
-      })
+      )
       .catch(() => setLoaded(true));
   }, []);
 
@@ -44,6 +60,7 @@ export default function SettingsPage() {
     const body = {
       generation,
       extraction: useSeparateExtraction ? extraction : undefined,
+      critic: useCritic ? critic : undefined,
       cacheEnabled,
     };
     const res = await fetch("/api/settings/ai", {
@@ -63,7 +80,10 @@ export default function SettingsPage() {
 
   return (
     <main className="mx-auto w-full max-w-[64ch] px-6 py-16">
-      <p className="font-sans text-xs uppercase tracking-wide text-ink-faint">Settings</p>
+      <Link href="/" className="font-sans text-xs uppercase tracking-wide text-ink-faint hover:text-brass">
+        ← Æthelgard
+      </Link>
+      <p className="mt-3 font-sans text-xs uppercase tracking-wide text-ink-faint">Settings</p>
       <h1 className="mt-1 font-serif text-2xl [font-variant:small-caps] text-ink">AI Provider</h1>
       <p className="mt-3 text-ink-soft leading-relaxed">
         Any OpenAI-compatible endpoint works here — Gemini&rsquo;s compatibility layer, OpenAI itself, or a local
@@ -136,6 +156,51 @@ export default function SettingsPage() {
                 type="text"
                 value={extraction.model}
                 onChange={(e) => setExtraction({ ...extraction, model: e.target.value })}
+                className={inputClass}
+              />
+            </Field>
+          </fieldset>
+        )}
+
+        <label className="flex items-center gap-2 font-sans text-sm text-ink-soft">
+          <input
+            type="checkbox"
+            checked={useCritic}
+            onChange={(e) => setUseCritic(e.target.checked)}
+            className="h-4 w-4 accent-accent"
+          />
+          Enable the continuity critic
+        </label>
+
+        {useCritic && (
+          <fieldset className="flex min-w-0 flex-col gap-4">
+            <legend className="font-serif [font-variant:small-caps] text-lg text-ink">Critic</legend>
+            <p className="font-sans text-xs leading-relaxed text-ink-faint">
+              Reviews every reply against the full scene for contradictions before it&rsquo;s committed, and
+              triggers one rewrite when it finds any. Point this at the strongest model you have access to —
+              a weak critic rejects good replies, which is worse than no critic at all.
+            </p>
+            <Field label="Base URL">
+              <input
+                type="text"
+                value={critic.baseUrl}
+                onChange={(e) => setCritic({ ...critic, baseUrl: e.target.value })}
+                className={inputClass}
+              />
+            </Field>
+            <Field label="API key">
+              <input
+                type="password"
+                value={critic.apiKey}
+                onChange={(e) => setCritic({ ...critic, apiKey: e.target.value })}
+                className={inputClass}
+              />
+            </Field>
+            <Field label="Model" hint="the strongest model available, not necessarily the narrator's">
+              <input
+                type="text"
+                value={critic.model}
+                onChange={(e) => setCritic({ ...critic, model: e.target.value })}
                 className={inputClass}
               />
             </Field>

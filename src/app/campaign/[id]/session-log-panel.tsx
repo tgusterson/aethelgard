@@ -224,7 +224,13 @@ export function SessionLogPanel({ campaignId, open, onClose, data, onDataChange 
                 {openFlags.map((flag) => (
                   <div key={flag.id} className="border-t border-line py-2.5 font-sans text-sm first:border-t-0">
                     <span className="mb-0.5 block font-sans text-[0.65rem] uppercase tracking-wide text-accent">
-                      {flag.kind === "pronoun-mismatch" ? "Possible pronoun slip" : "Possible canon contradiction"}
+                      {flag.kind === "pronoun-mismatch"
+                        ? "Possible pronoun slip"
+                        : flag.kind === "canon-contradiction"
+                          ? "Possible canon contradiction"
+                          : flag.kind === "coherence-violation"
+                            ? "Coherence check failed twice"
+                            : "New character proposed"}
                     </span>
                     {flag.kind === "pronoun-mismatch" ? (
                       <>
@@ -236,13 +242,35 @@ export function SessionLogPanel({ campaignId, open, onClose, data, onDataChange 
                           Best-effort proximity guess, not certain — check the scene before confirming.
                         </p>
                       </>
-                    ) : (
+                    ) : flag.kind === "canon-contradiction" ? (
                       <>
                         <p className="text-ink-soft">{flag.description}</p>
                         <p className="mt-1 text-xs text-ink-faint">
                           Void: &ldquo;{flag.voidedText}&rdquo;
                           <br />
                           Canon: &ldquo;{flag.canonicalText}&rdquo;
+                        </p>
+                      </>
+                    ) : flag.kind === "coherence-violation" ? (
+                      <>
+                        {flag.violations.map((v, i) => (
+                          <p key={i} className="text-ink-soft">
+                            {v.detail}
+                          </p>
+                        ))}
+                        <p className="mt-1 text-xs text-ink-faint">
+                          The gate asked for a rewrite once; this reply still didn&rsquo;t clear it — &ldquo;…
+                          {flag.snippet}…&rdquo;
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="text-ink-soft">
+                          {flag.name} ({flag.entityType}) — {flag.summary}
+                        </p>
+                        <p className="mt-1 text-xs text-ink-faint">
+                          Extraction thinks this is someone genuinely new. Confirm to add them to the cast, or
+                          dismiss to leave them as prose only.
                         </p>
                       </>
                     )}
@@ -253,7 +281,7 @@ export function SessionLogPanel({ campaignId, open, onClose, data, onDataChange 
                         onClick={() => handleFlagAction(flag.id, "confirm")}
                         className="font-sans text-xs uppercase tracking-wide text-brass hover:underline disabled:opacity-50"
                       >
-                        Confirm — add retraction
+                        {flag.kind === "new-entity-proposal" ? "Confirm — add to cast" : "Confirm — add retraction"}
                       </button>
                       <button
                         type="button"
@@ -280,6 +308,14 @@ export function SessionLogPanel({ campaignId, open, onClose, data, onDataChange 
                     title="Download the full campaign transcript as plain text"
                   >
                     Download all
+                  </a>
+                  <a
+                    href={`/api/campaigns/${campaignId}/turn-log`}
+                    download
+                    className="font-sans text-[0.65rem] uppercase tracking-wide text-ink-faint hover:underline"
+                    title="Download the raw generation/review log (every GM turn's first draft, any retry, and why) as JSONL — for auditing a scene, e.g. by pasting into another LLM"
+                  >
+                    Turn log
                   </a>
                   <button
                     type="button"
@@ -378,9 +414,14 @@ export function SessionLogPanel({ campaignId, open, onClose, data, onDataChange 
               {[...data.extractionLog].reverse().map((entry, i) => (
                 <Entry key={i} tag={entry.status}>
                   {entry.appliedCounts
-                    ? `${entry.appliedCounts.entityUpdates} update(s), ${entry.appliedCounts.newEntities} new, ` +
+                    ? `${entry.appliedCounts.entityUpdates} update(s), ` +
                       `${entry.appliedCounts.relationshipEntries} relationship note(s)`
                     : entry.error}
+                  {entry.newEntityProposals.length > 0 && (
+                    <span className="mt-1 block text-accent">
+                      ⚠ new cast proposed: {entry.newEntityProposals.map((p) => p.name).join(", ")}
+                    </span>
+                  )}
                   {entry.contradictions.length > 0 && (
                     <span className="mt-1 block text-accent">
                       ⚠ {entry.contradictions.map((c) => c.description).join("; ")}

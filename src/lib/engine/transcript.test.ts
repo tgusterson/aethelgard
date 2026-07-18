@@ -37,8 +37,8 @@ describe("transcript", () => {
       activeSceneIndex: 0,
     });
     await store.createScene(campaignId, { id: "scene-0000", index: 0, title: "Arrival", startedAt: nowIso() });
-    await store.appendTurn(campaignId, "scene-0000", { role: "gm", text: "Rain hammers the roofs of Oakhalt." });
-    await store.appendTurn(campaignId, "scene-0000", { role: "player", text: "I pull my hood up." });
+    await store.appendTurn(campaignId, "scene-0000", { role: "gm", text: "Rain hammers the roofs of Oakhalt.", ooc: false });
+    await store.appendTurn(campaignId, "scene-0000", { role: "player", text: "I pull my hood up.", ooc: false });
 
     const campaign = await store.readCampaign(campaignId);
     const scene = await store.readScene(campaignId, "scene-0000");
@@ -68,9 +68,9 @@ describe("transcript", () => {
       activeSceneIndex: 1,
     });
     await store.createScene(campaignId, { id: "scene-0000", index: 0, title: "First", startedAt: nowIso() });
-    await store.appendTurn(campaignId, "scene-0000", { role: "gm", text: "The lantern gutters." });
+    await store.appendTurn(campaignId, "scene-0000", { role: "gm", text: "The lantern gutters.", ooc: false });
     await store.createScene(campaignId, { id: "scene-0001", index: 1, title: "Second", startedAt: nowIso() });
-    await store.appendTurn(campaignId, "scene-0001", { role: "gm", text: "The stair spirals down." });
+    await store.appendTurn(campaignId, "scene-0001", { role: "gm", text: "The stair spirals down.", ooc: false });
 
     const campaign = await store.readCampaign(campaignId);
     if (!campaign) throw new Error("expected campaign");

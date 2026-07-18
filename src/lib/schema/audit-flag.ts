@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { idSchema, isoTimestampSchema } from "./common";
+import { entityTypeSchema } from "./entity";
 
 const auditFlagBaseSchema = z.object({
   id: idSchema,
@@ -39,5 +40,55 @@ export const canonContradictionFlagSchema = auditFlagBaseSchema.extend({
 });
 export type CanonContradictionFlag = z.infer<typeof canonContradictionFlagSchema>;
 
-export const auditFlagSchema = z.discriminatedUnion("kind", [pronounMismatchFlagSchema, canonContradictionFlagSchema]);
+/**
+ * The coherence gate (see engine/coherence-gate.ts) caught a violation, regenerated once with a
+ * targeted correction, and the second attempt still violated — the turn was persisted anyway
+ * (the app never blocks a turn on this), but the player gets to see what the gate saw. Unlike the
+ * other two kinds, this is never self-correcting from a single field: `violations` carries
+ * whichever of the coherence gate's deterministic checks still failed after the retry.
+ */
+export const coherenceGateFlagSchema = auditFlagBaseSchema.extend({
+  kind: z.literal("coherence-violation"),
+  violations: z
+    .array(
+      z.object({
+        rule: z.string(),
+        detail: z.string(),
+        /** See CoherenceViolation's doc in coherence-gate.ts — only set when the check that found
+         *  this (currently: the critic) has clean verbatim text for both sides. Confirming builds
+         *  the retraction from these when present, instead of from `detail`. */
+        conflicting: z.string().optional(),
+        established: z.string().optional(),
+      })
+    )
+    .min(1),
+  snippet: z.string().min(1),
+});
+export type CoherenceGateFlag = z.infer<typeof coherenceGateFlagSchema>;
+
+/**
+ * Extraction proposed a genuinely new character/item/location/faction appearing in the scene (see
+ * extraction.ts's `newEntities` loop). Same rule as every other automated proposal in this app:
+ * never written to canon until a human confirms it — a hallucinated backstory, or a duplicate of
+ * someone already improvised in prose under a different name, would otherwise become a permanent
+ * cast member unsupervised. Confirming writes a real entity file (see audit-flag-store.ts);
+ * dismissing discards the proposal, leaving the character as prose only.
+ */
+export const newEntityProposalFlagSchema = auditFlagBaseSchema.extend({
+  kind: z.literal("new-entity-proposal"),
+  entityId: idSchema,
+  entityType: entityTypeSchema,
+  name: z.string().min(1),
+  summary: z.string().min(1),
+  tags: z.array(z.string()).default([]),
+  fields: z.record(z.string(), z.unknown()).default({}),
+});
+export type NewEntityProposalFlag = z.infer<typeof newEntityProposalFlagSchema>;
+
+export const auditFlagSchema = z.discriminatedUnion("kind", [
+  pronounMismatchFlagSchema,
+  canonContradictionFlagSchema,
+  coherenceGateFlagSchema,
+  newEntityProposalFlagSchema,
+]);
 export type AuditFlag = z.infer<typeof auditFlagSchema>;

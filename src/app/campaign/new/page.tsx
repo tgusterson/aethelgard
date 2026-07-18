@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import type { CampaignDraft, SceneState } from "@/lib/schema";
+import { DraftReview } from "./draft-review";
 
 type Stage = "input" | "review";
 type Busy = "idle" | "generating" | "revising" | "creating";
@@ -164,8 +165,11 @@ export default function NewCampaignPage() {
       ) : (
         draft && (
           <DraftReview
+            campaignName={name}
             draft={draft}
+            setDraft={setDraft}
             openingScene={openingScene}
+            setOpeningScene={setOpeningScene}
             skipped={skipped}
             busy={busy !== "idle"}
             feedback={feedback}
@@ -184,150 +188,6 @@ export default function NewCampaignPage() {
         )
       )}
     </main>
-  );
-}
-
-function DraftReview({
-  draft,
-  openingScene,
-  skipped,
-  busy,
-  feedback,
-  onFeedbackChange,
-  onRequestChanges,
-  onAccept,
-  onStartOver,
-}: {
-  draft: CampaignDraft;
-  openingScene: SceneState | null;
-  skipped: string[];
-  busy: boolean;
-  feedback: string;
-  onFeedbackChange: (v: string) => void;
-  onRequestChanges: (draft: CampaignDraft) => void;
-  onAccept: (draft: CampaignDraft) => void;
-  onStartOver: () => void;
-}) {
-  return (
-    <div className="mt-10 flex flex-col gap-8">
-      {draft.description && (
-        <div>
-          <span className="font-sans text-xs uppercase tracking-wide text-ink-faint">Premise</span>
-          <p className="mt-1 text-ink-soft leading-relaxed">{draft.description}</p>
-        </div>
-      )}
-      {draft.styleNotes && (
-        <div>
-          <span className="font-sans text-xs uppercase tracking-wide text-ink-faint">Style notes</span>
-          <p className="mt-1 text-ink-soft leading-relaxed">{draft.styleNotes}</p>
-        </div>
-      )}
-
-      <div>
-        <span className="font-sans text-xs uppercase tracking-wide text-ink-faint">
-          Proposed entities ({draft.entities.length})
-        </span>
-        <div className="mt-3 flex flex-col gap-4">
-          {draft.entities.map((entity) => (
-            <div key={entity.id} className="border border-line px-4 py-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-serif text-base text-ink">{entity.name}</span>
-                <span className="font-sans text-[10px] uppercase tracking-wide text-ink-faint">{entity.type}</span>
-                {entity.isPlayer && <Badge>player character</Badge>}
-                {entity.pinned && <Badge>always in context</Badge>}
-              </div>
-              <p className="mt-1 text-sm text-ink-soft leading-relaxed">{entity.summary}</p>
-              {Object.keys(entity.fields).length > 0 && (
-                <dl className="mt-2 flex flex-col gap-0.5 font-sans text-xs text-ink-soft">
-                  {Object.entries(entity.fields).map(([key, value]) => (
-                    <div key={key}>
-                      <span className="text-ink-faint">{key}:</span> {String(value)}
-                      {entity.locked.includes(key) && <Badge>locked</Badge>}
-                    </div>
-                  ))}
-                </dl>
-              )}
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {openingScene && (openingScene.purpose || openingScene.actors.length > 0) && (
-        <div>
-          <span className="font-sans text-xs uppercase tracking-wide text-ink-faint">Opening scene</span>
-          <div className="mt-3 border border-line px-4 py-3">
-            {openingScene.purpose && <p className="text-sm text-ink-soft leading-relaxed">{openingScene.purpose}</p>}
-            {openingScene.actors.length > 0 && (
-              <p className="mt-2 font-sans text-xs text-ink-faint">
-                Who&rsquo;s there: {openingScene.actors.map((a) => a.name).join(", ")}
-              </p>
-            )}
-            {openingScene.props.length > 0 && (
-              <p className="mt-1 font-sans text-xs text-ink-faint">
-                Where things are: {openingScene.props.map((p) => `${p.name} — ${p.where}`).join("; ")}
-              </p>
-            )}
-          </div>
-          <p className="mt-2 font-sans text-xs text-ink-faint">
-            This grounds the GM&rsquo;s opening beat instead of leaving it to invent one from nothing —
-            it&rsquo;s accepted along with everything else above, not a separate step.
-          </p>
-        </div>
-      )}
-
-      {skipped.length > 0 && (
-        <p className="font-sans text-xs text-ink-faint">
-          {skipped.length} proposed item{skipped.length === 1 ? "" : "s"} didn&rsquo;t parse and were dropped.
-        </p>
-      )}
-
-      <div className="flex flex-col gap-2">
-        <span className="font-sans text-xs uppercase tracking-wide text-ink-faint">Request changes</span>
-        <textarea
-          value={feedback}
-          onChange={(e) => onFeedbackChange(e.target.value)}
-          placeholder="Make Mara older. Drop the second NPC. Lock the lighthouse's history — it should never change."
-          rows={3}
-          disabled={busy}
-          className={`${inputClass} resize-none`}
-        />
-      </div>
-
-      <div className="flex flex-wrap items-center gap-4">
-        <button
-          type="button"
-          onClick={() => onAccept(draft)}
-          disabled={busy}
-          className="border border-brass px-5 py-2 font-sans text-xs uppercase tracking-wide text-brass hover:bg-brass hover:text-paper transition-colors disabled:opacity-50"
-        >
-          {busy ? "Working…" : "Accept & begin the story"}
-        </button>
-        <button
-          type="button"
-          onClick={() => onRequestChanges(draft)}
-          disabled={busy || !feedback.trim()}
-          className="border border-line px-5 py-2 font-sans text-xs uppercase tracking-wide text-ink hover:border-brass hover:text-brass transition-colors disabled:opacity-50"
-        >
-          Request changes
-        </button>
-        <button
-          type="button"
-          onClick={onStartOver}
-          disabled={busy}
-          className="font-sans text-xs uppercase tracking-wide text-ink-faint hover:text-brass disabled:opacity-50"
-        >
-          Start over
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function Badge({ children }: { children: React.ReactNode }) {
-  return (
-    <span className="border border-line px-1.5 py-0.5 font-sans text-[10px] uppercase tracking-wide text-ink-faint">
-      {children}
-    </span>
   );
 }
 

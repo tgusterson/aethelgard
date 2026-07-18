@@ -21,18 +21,30 @@ function sceneFileName(meta: SceneMeta): string {
   return `${String(meta.index).padStart(4, "0")}-${slug || meta.id}.md`;
 }
 
+// "Player (OOC)" is its own header, not a role plus a separate marker — this is a plain-text
+// transcript meant to be human-readable in Obsidian (see the architecture brief), and a turn's
+// OOC-ness has to survive the round trip through disk the same way `role` and `text` already do.
+// `role` alone can't carry it (there's no equivalent "GM (OOC)"), so it rides on the header text.
 function serializeTurns(turns: Turn[]): string {
-  return turns.map((t) => `## ${t.role === "gm" ? "GM" : "Player"}\n\n${t.text.trim()}`).join("\n\n");
+  return turns
+    .map((t) => {
+      const label = t.role === "gm" ? "GM" : t.ooc ? "Player (OOC)" : "Player";
+      return `## ${label}\n\n${t.text.trim()}`;
+    })
+    .join("\n\n");
 }
 
-/** Splits the `## GM` / `## Player` transcript convention back into turns. */
+/** Splits the `## GM` / `## Player` / `## Player (OOC)` transcript convention back into turns. */
 function parseTurns(body: string): Turn[] {
-  const sections = body.split(/^##\s+(GM|Player)\s*$/m);
+  const sections = body.split(/^##\s+(GM|Player(?: \(OOC\))?)\s*$/m);
   const turns: Turn[] = [];
   for (let i = 1; i < sections.length; i += 2) {
     const text = sections[i + 1]?.trim() ?? "";
     if (!text) continue;
-    turns.push(turnSchema.parse({ role: sections[i] === "GM" ? "gm" : "player", text }));
+    const header = sections[i];
+    turns.push(
+      turnSchema.parse({ role: header.startsWith("GM") ? "gm" : "player", text, ooc: header.includes("(OOC)") })
+    );
   }
   return turns;
 }

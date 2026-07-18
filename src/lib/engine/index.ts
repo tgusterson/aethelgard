@@ -6,4 +6,8 @@ export * from "./scene-draft";
 export * from "./transcript";
 export * from "./audit";
 export * from "./narration-filter";
+export * from "./coherence-gate";
+export * from "./critic";
+export * from "./ooc";
+export * from "./stream-protocol";
 export * from "./campaign-draft";
