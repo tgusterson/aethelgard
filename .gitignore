@@ -39,6 +39,9 @@ yarn-error.log*
 # local AI provider config (contains API keys)
 /config/*.json
 
+# personal campaign data (not for the public repo)
+/campaigns/
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts
